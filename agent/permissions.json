@@ -1,0 +1,18 @@
+{
+  "_comment": "Jarvis's tool allowlist. Passed to Claude Code as --allowedTools / --disallowedTools by the bridge (app/jarvis_proxy.py) and by jarvis-claude. With --permission-mode dontAsk, anything not allowed here is denied. Command-line rules are used because workspace settings files are ignored until the folder is trusted interactively.",
+  "allow": [
+    "WebSearch",
+    "WebFetch",
+    "Bash(python3 tools/tuya.py:*)",
+    "Read(memory/**)",
+    "Write(memory/**)",
+    "Edit(memory/**)"
+  ],
+  "deny": [
+    "Read(//data/**)",
+    "Read(~/.claude/**)",
+    "Read(~/.claude.json)",
+    "Read(//proc/**)",
+    "Read(//etc/**)"
+  ]
+}

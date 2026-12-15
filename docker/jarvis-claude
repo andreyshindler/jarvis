@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Open the web chat's Claude conversation interactively (run inside the container / tmux),
+# with the same persona and tool allowlist as the web bridge.
+# Tip: don't type here while the web chat is waiting for a reply — both write to the same
+# conversation.
+set -euo pipefail
+cd /agent
+
+mapfile -d '' POLICY < <(python3 - <<'EOF'
+import json, sys
+p = json.load(open('/agent/permissions.json'))
+args = ['--append-system-prompt-file', '/agent/JARVIS.md']
+if p.get('allow'): args += ['--allowedTools', *p['allow']]
+if p.get('deny'):  args += ['--disallowedTools', *p['deny']]
+sys.stdout.write('\0'.join(args) + '\0')
+EOF
+)
+
+SID=$(python3 -c "import json;print(json.load(open('/data/claude-session.json')).get('session_id',''))" 2>/dev/null || true)
+if [ -n "$SID" ]; then
+  exec claude "${POLICY[@]}" --resume "$SID" "$@"
+else
+  echo "No web conversation yet — starting a new one."
+  exec claude "${POLICY[@]}" "$@"
+fi
