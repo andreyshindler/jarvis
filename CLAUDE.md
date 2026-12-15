@@ -50,13 +50,13 @@ All logic is inline JavaScript in a single file. Key sections:
 - **Login** — POSTs `{username, password}` to `/jarvis-api/login`, gets `{token}` back (the bridge also sets an HttpOnly cookie), stored in `sessionStorage` as `j_session`. WebSocket URL includes `?session=TOKEN`.
 - **Keypair** — Ed25519 keypair generated via Web Crypto and sent in the `connect` frame. Vestigial from OpenClaw: the bridge ignores it.
 - **Connection flow** — `connect()` opens `wss://host/jarvis/?session=TOKEN`. Bridge sends `connect.challenge`, page answers `connect`, bridge replies `hello-ok`, UI unlocks.
-- **Messaging** — `chat.send` with `{message, idempotencyKey, sessionKey:"default"}`; bridge acks with a `res` immediately (clears the page's 120 s timer) and later sends a `chat` event with `state:"final"`. `extractText()` reads `payload.message.content[0].text`. `jarvis.error` events show as system messages; `jarvis.status` events (tool use) are only visible in the debug panel.
-- **TTS** — ElevenLabs `/v1/text-to-speech/{voice_id}/with-timestamps`. `stripMarkdown(text)` is **always** called before sending to ElevenLabs. Words appear in sync via `requestAnimationFrame` + character alignment. `audioQ` promise chain prevents overlap. Voice: `j_elv` → `srvKeys.elv` → Adam fallback (`pNInz6obpgDQGcFmaJgB`). Key: `srvKeys.elk` → localStorage fallback.
+- **Messaging** — `chat.send` with `{message, idempotencyKey, sessionKey:"default"}`; bridge acks with a `res` immediately (clears the page's 120 s timer) and later sends a `chat` event with `state:"final"`. `extractText()` reads `payload.message.content[0].text`. `jarvis.error` events show as system messages; `jarvis.status` events (`payload.label`, e.g. "Searching the web…") are shown next to the typing dots via `setTypingLabel()`. A final event with `payload.jarvis.devicesChanged` shows the "Device updated" toast and refreshes the smart-home panel.
+- **TTS** — `POST /jarvis-api/tts` `{voice_id, text, model_id, voice_settings}`; the bridge forwards to ElevenLabs `/v1/text-to-speech/{voice_id}/with-timestamps` with the server-side key and returns its JSON unchanged. `stripMarkdown(text)` is **always** called before sending to ElevenLabs. Words appear in sync via `requestAnimationFrame` + character alignment. `audioQ` promise chain prevents overlap. Voice: `j_elv` → `srvKeys.elv` → Adam fallback (`pNInz6obpgDQGcFmaJgB`). TTS is used only if `srvKeys.tts` (server has a key).
 - **iOS audio** — Shared `AudioContext` (`getAudioCtx()`). `unlockAudioCtx()` plays a silent buffer **synchronously** on first gesture, Send click and MIC click. `decodeAudioData` callback form. `await resumeAudioCtx()` right before `src.start()`.
 - **Voice input** — Web Speech API; **Auto** / **Hold** modes (`#mic-mode`). Space toggles mic when input empty. EN/HE in settings (`lang`).
 - **Hebrew / RTL** — `dir="auto"`, `unicode-bidi: plaintext`, `:dir(rtl)` CSS, `'Arial Hebrew'` font.
 - **Camera PiP** — draggable (`#cam-drag-bar`, position in `j_campip`). Frames max 800 px, JPEG 0.7. `POST /jarvis-api/upload-image` → bridge saves to `/data/uploads/<uuid>.jpg` and returns `{url:"upload://<file>"}` → page appends `[Camera image: upload://…]` to the message.
-- **Server config** — `GET /jarvis-api/config` returns ElevenLabs key/voice from `/data/apikeys.json`.
+- **Server config** — `GET /jarvis-api/config` returns `{tts_available, elevenlabs_voice}` from `/data/apikeys.json` (never the key).
 - **Smart home panel / history** — `/jarvis-api/tuya/*`, `/jarvis-api/db/queries`.
 - **Debug panel** — shows all raw WebSocket frames.
 
@@ -66,6 +66,8 @@ All logic is inline JavaScript in a single file. Key sections:
 - State in `/data` (host `./data`): `jarvis-auth.json`, `sessions.json` (token → expiry), `claude-session.json`, `apikeys.json`, `jarvis.db`, `uploads/`, `logs/{bridge,chat}.log`.
 - **Auth** — PBKDF2-SHA256 with random salt (`pbkdf2_sha256$iters$salt$hash`); old fixed-salt hashes still verify. Login rate limit: 5 failures / 15 min per IP (`X-Real-IP`) → 429. Sessions expire (`JARVIS_SESSION_TTL_DAYS`). Token accepted from cookie or `?session=`.
 - **Claude** — `ClaudeAgent.ask()` runs `claude -p --input-format stream-json --output-format stream-json --verbose --permission-mode dontAsk` + `agent_policy_args()` (+ `--model`, `--resume <id>`), cwd `/agent`, message on stdin (text + base64 image blocks). An `asyncio.Lock` serializes turns (one shared conversation). Session id saved from `system`/`result` events. Failed resume → retries once with a new conversation. `/new` or `/reset` starts a new conversation.
+- **Status / devices** — each `tool_use` in Claude's stream → `jarvis.status` `{message, label}` (`_tool_label()`); a Bash `tools/tuya.py set` marks the reply `devicesChanged`.
+- **TTS proxy** — `handle_tts` validates voice/model ids, caps text at 5000 chars, reads the key from `apikeys.json` per request (`JARVIS_ELEVENLABS_URL` overrides the endpoint for tests).
 - **Replies go only to the WebSocket that sent the message.** Every exchange is logged to SQLite (real usage + `total_cost_usd`) and `logs/chat.log` (tmux window 1).
 - **Images** — `extract_images()` only accepts `[0-9a-f]{32}.(jpg|png)` names from `/data/uploads`; uploads are pruned after `JARVIS_UPLOAD_RETENTION_DAYS`. Uploads are not publicly served.
 
@@ -84,6 +86,6 @@ All logic is inline JavaScript in a single file. Key sections:
 - **Replies are routed per WebSocket in the bridge.** Do not add browser-side filtering.
 - **iOS audio**: `unlockAudioCtx()` synchronously inside click/touch handlers; `decodeAudioData` callback form; `await resumeAudioCtx()` right before `src.start()`.
 - **Camera images**: the bridge (`extract_images`) is the only place image bytes are read and sent to Claude. Don't send base64 over the WebSocket from the browser.
-- **ElevenLabs key is server-side** in `/data/apikeys.json`, served via `/config`. `DEF.elv` must stay `''`.
+- **ElevenLabs key never reaches the browser.** It lives in `/data/apikeys.json` and is used only by the bridge's `/tts`. Don't add it back to `/config` or localStorage. `DEF.elv` must stay `''`.
 - The bridge must keep emulating: `connect.challenge` → `connect` → `res{id:'init',ok:true}`; `chat.send` → immediate `res` → `chat` event `state:"final"`.
 - Test bridge changes locally with a fake `claude` (set `CLAUDE_BIN`, `JARVIS_DATA`, `JARVIS_AGENT_DIR`, `JARVIS_COOKIE_SECURE=0`, `JARVIS_PORT`).

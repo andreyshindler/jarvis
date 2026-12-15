@@ -18,7 +18,7 @@ JARVIS bridge — sits between the browser (jarvis.html) and Claude Code.
 Requires: pip install aiohttp
 """
 
-import asyncio, base64, hashlib, json, logging, os, re, secrets, sqlite3, sys, time, uuid
+import aiohttp, asyncio, base64, hashlib, json, logging, os, re, secrets, sqlite3, sys, time, uuid
 from aiohttp import web
 
 # ── Settings (env) ────────────────────────────────────────────────────────────
@@ -34,6 +34,7 @@ CLAUDE_TIMEOUT = int(os.environ.get('JARVIS_TIMEOUT', '600'))
 SESSION_TTL = int(os.environ.get('JARVIS_SESSION_TTL_DAYS', '30')) * 86400
 UPLOAD_RETENTION = int(os.environ.get('JARVIS_UPLOAD_RETENTION_DAYS', '7')) * 86400
 COOKIE_SECURE = os.environ.get('JARVIS_COOKIE_SECURE', '1') != '0'
+ELEVENLABS_URL = os.environ.get('JARVIS_ELEVENLABS_URL', 'https://api.elevenlabs.io').rstrip('/')
 
 AUTH_FILE     = os.path.join(DATA_DIR, 'jarvis-auth.json')
 SESSIONS_FILE = os.path.join(DATA_DIR, 'sessions.json')
@@ -280,7 +281,8 @@ class ClaudeAgent:
         await proc.stdin.drain()
         proc.stdin.close()
 
-        out = {'text': '', 'usage': {}, 'cost': None, 'error': None, 'got_result': False}
+        out = {'text': '', 'usage': {}, 'cost': None, 'error': None, 'got_result': False,
+               'devices_changed': False}
         texts = []
         stderr_task = asyncio.create_task(proc.stderr.read())
 
@@ -300,8 +302,10 @@ class ClaudeAgent:
                         elif block.get('type') == 'tool_use':
                             desc = _describe_tool(block)
                             chat_log(f'  ⚙ {desc}')
+                            if _is_device_change(block):
+                                out['devices_changed'] = True
                             if on_progress:
-                                await on_progress(desc)
+                                await on_progress(desc, _tool_label(block))
                 elif t == 'result':
                     out['got_result'] = True
                     out['usage'] = ev.get('usage') or {}
@@ -335,6 +339,32 @@ def _describe_tool(block):
     inp = block.get('input') or {}
     detail = inp.get('command') or inp.get('query') or inp.get('url') or inp.get('file_path') or inp.get('pattern') or ''
     return f'{name} {str(detail)[:120]}'.strip()
+
+
+def _bash_command(block):
+    return str((block.get('input') or {}).get('command', '')) if block.get('name') == 'Bash' else ''
+
+
+def _is_device_change(block):
+    return 'tools/tuya.py set' in _bash_command(block)
+
+
+def _tool_label(block):
+    """Short, human status line for the page's typing indicator."""
+    name, cmd = block.get('name', ''), _bash_command(block)
+    if name == 'WebSearch':
+        return 'Searching the web…'
+    if name == 'WebFetch':
+        return 'Reading a web page…'
+    if 'tools/tuya.py set' in cmd:
+        return 'Controlling your devices…'
+    if 'tools/tuya.py' in cmd:
+        return 'Checking your devices…'
+    if name in ('Write', 'Edit'):
+        return 'Saving a note…'
+    if name in ('Read', 'Glob', 'Grep'):
+        return 'Checking my notes…'
+    return 'Working on it…'
 
 
 def friendly_error(err):
@@ -444,10 +474,54 @@ async def handle_config(request):
     keys = _read_json(APIKEYS_FILE, None)
     if keys is None:
         return web.json_response({'error': 'apikeys.json not found'}, status=500)
+    # The ElevenLabs key itself never leaves the server: the page calls /tts instead.
     return web.json_response({
-        'elevenlabs_key':   keys.get('elevenlabs', ''),
+        'tts_available':    bool(keys.get('elevenlabs')),
         'elevenlabs_voice': keys.get('elevenlabs_voice', 'pNInz6obpgDQGcFmaJgB'),
     })
+
+
+_VOICE_ID_RE = re.compile(r'^[A-Za-z0-9]{1,64}$')
+_MODEL_ID_RE = re.compile(r'^[a-z0-9_]{1,64}$')
+TTS_MAX_CHARS = 5000
+
+
+async def handle_tts(request):
+    """Proxy to ElevenLabs text-to-speech/with-timestamps; returns ElevenLabs' JSON unchanged."""
+    if not authorized(request):
+        return unauthorized()
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({'error': 'Invalid JSON'}, status=400)
+    key = (_read_json(APIKEYS_FILE, {}) or {}).get('elevenlabs', '')
+    if not key:
+        return web.json_response({'error': 'ElevenLabs key not configured'}, status=503)
+    voice_id = str(data.get('voice_id', ''))
+    text = str(data.get('text', ''))
+    model_id = str(data.get('model_id', 'eleven_turbo_v2'))
+    settings = data.get('voice_settings')
+    if not _VOICE_ID_RE.match(voice_id) or not _MODEL_ID_RE.match(model_id):
+        return web.json_response({'error': 'Bad voice_id or model_id'}, status=400)
+    if not text.strip() or len(text) > TTS_MAX_CHARS:
+        return web.json_response({'error': 'Bad text length'}, status=400)
+    body = {'text': text, 'model_id': model_id}
+    if isinstance(settings, dict):
+        body['voice_settings'] = {k: v for k, v in settings.items()
+                                  if k in ('stability', 'similarity_boost', 'style', 'use_speaker_boost', 'speed')}
+    try:
+        async with request.app['http'].post(
+                f'{ELEVENLABS_URL}/v1/text-to-speech/{voice_id}/with-timestamps',
+                json=body, headers={'xi-api-key': key},
+                timeout=aiohttp.ClientTimeout(total=60)) as r:
+            payload = await r.read()
+            if r.status != 200:
+                log.warning('ElevenLabs error %s: %s', r.status, payload[:300])
+            return web.Response(body=payload, status=r.status,
+                                content_type=r.content_type or 'application/json')
+    except Exception as e:
+        log.error('ElevenLabs request failed: %s', e)
+        return web.json_response({'error': 'TTS service unreachable'}, status=502)
 
 
 async def handle_upload(request):
@@ -556,10 +630,12 @@ async def _send(ws, obj):
             pass
 
 
-def _chat_final(text):
-    return {'type': 'event', 'event': 'chat', 'payload': {
-        'state': 'final', 'sessionKey': 'default',
-        'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}}
+def _chat_final(text, devices_changed=False):
+    payload = {'state': 'final', 'sessionKey': 'default',
+               'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+    if devices_changed:
+        payload['jarvis'] = {'devicesChanged': True}  # page shows "Device updated" + refreshes panel
+    return {'type': 'event', 'event': 'chat', 'payload': payload}
 
 
 async def answer_chat(ws, req_id, message):
@@ -573,8 +649,8 @@ async def answer_chat(ws, req_id, message):
     text, images = extract_images(message)
     chat_log(f'YOU: {text}')
 
-    async def progress(desc):
-        await _send(ws, {'type': 'event', 'event': 'jarvis.status', 'payload': {'message': desc}})
+    async def progress(desc, label):
+        await _send(ws, {'type': 'event', 'event': 'jarvis.status', 'payload': {'message': desc, 'label': label}})
 
     res = await agent.ask(text, images, on_progress=progress)
     if res['error']:
@@ -589,7 +665,7 @@ async def answer_chat(ws, req_id, message):
     in_tok = (usage.get('input_tokens') or 0) + (usage.get('cache_read_input_tokens') or 0) \
         + (usage.get('cache_creation_input_tokens') or 0)
     await db_log_query(message, reply, in_tok or None, usage.get('output_tokens'), res['cost'])
-    await _send(ws, _chat_final(reply))
+    await _send(ws, _chat_final(reply, res.get('devices_changed')))
 
 
 async def handle_ws(request):
@@ -639,11 +715,18 @@ def make_app():
     _db_init()
     prune_uploads()
     app = web.Application(client_max_size=4 * 1024 * 1024)
+
+    async def http_client(app):
+        app['http'] = aiohttp.ClientSession()
+        yield
+        await app['http'].close()
+    app.cleanup_ctx.append(http_client)
     app.router.add_get('/health', handle_health)
     app.router.add_get('/page', handle_page)
     app.router.add_post('/login', handle_login)
     app.router.add_post('/logout', handle_logout)
     app.router.add_get('/config', handle_config)
+    app.router.add_post('/tts', handle_tts)
     app.router.add_post('/upload-image', handle_upload)
     app.router.add_get('/ws', handle_ws)
     app.router.add_get('/tuya/devices', handle_tuya_devices)

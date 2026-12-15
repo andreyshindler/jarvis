@@ -222,6 +222,7 @@
     }
     .tdot:nth-child(2) { animation-delay: .2s; }
     .tdot:nth-child(3) { animation-delay: .4s; }
+    .typing-label { margin-left: 8px; font-size: .72rem; color: var(--text-dim); letter-spacing: .04em; }
 
     /* ── Input area ─────────────────────────────────────────────────────────── */
     #inp-area {
@@ -645,26 +646,26 @@
 
 <script>
 // ── Config ────────────────────────────────────────────────────────────────────
-const DEF = { elk: '', elv: '', muted: 'false', lang: 'en-US' };
+const DEF = { elv: '', muted: 'false', lang: 'en-US' };
+localStorage.removeItem('j_elk');  // old versions could keep an ElevenLabs key here
 const cfg = {
   g: k => localStorage.getItem('j_' + k) ?? DEF[k],
   s: (k, v) => localStorage.setItem('j_' + k, v),
 };
 
-// Keys fetched from server — override localStorage values
-const srvKeys = { elk: '', elv: '' };
+// From the server: whether TTS is configured + default voice. The ElevenLabs key never reaches the browser.
+const srvKeys = { tts: false, elv: '' };
 
 async function fetchServerConfig() {
   try {
     const r = await fetch(`/jarvis-api/config?session=${encodeURIComponent(sessionTk)}`);
     if (!r.ok) return;
     const data = await r.json();
-    if (data.elevenlabs_key)   srvKeys.elk = data.elevenlabs_key;
+    srvKeys.tts = !!data.tts_available;
     if (data.elevenlabs_voice) srvKeys.elv = data.elevenlabs_voice;
   } catch (_) {}
 }
 
-function getElk() { return srvKeys.elk || cfg.g('elk'); }
 function getElv() { return cfg.g('elv') || srvKeys.elv || 'pNInz6obpgDQGcFmaJgB'; }
 // Note: DEF.elv is '' so cfg.g('elv') is empty when not set → falls through to srvKeys
 
@@ -989,6 +990,10 @@ async function handle(m) {
     return;
   }
   if (m.type === 'event') {
+    if (m.event === 'jarvis.status') {
+      setTypingLabel(m.payload?.label);
+      return;
+    }
     if (m.event === 'jarvis.error') {
       removeTyping();
       pending = {};
@@ -998,7 +1003,7 @@ async function handle(m) {
     if (m.event === 'chat' && m.payload?.state === 'final' && m.payload?.message?.role === 'assistant') {
       let text = extractText(m);
       if (text) {
-        const hadTuya = /\[TUYA:[^\]]+\]/.test(text);
+        const hadTuya = /\[TUYA:[^\]]+\]/.test(text) || !!m.payload?.jarvis?.devicesChanged;
         text = text.replace(/\[TUYA:[^\]]+\]/g, '').trim();
         removeTyping();
         const bubble = addBubble('ai', '');
@@ -1059,11 +1064,17 @@ function showTyping() {
   typingEl = document.createElement('div');
   typingEl.className = 'msg';
   typingEl.innerHTML = `<div class="msg-hdr"><span class="ts">[${ts()}]</span><span class="who-ai">JARVIS</span></div>`
-    + `<div class="typing-wrap"><div class="tdot"></div><div class="tdot"></div><div class="tdot"></div></div>`;
+    + `<div class="typing-wrap"><div class="tdot"></div><div class="tdot"></div><div class="tdot"></div><span class="typing-label"></span></div>`;
   $scroll.appendChild(typingEl);
   scrollBot();
   $send.style.display = 'none';
   $stop.style.display = '';
+}
+
+// Shows what Jarvis is doing ("Searching the web…") next to the typing dots.
+function setTypingLabel(label) {
+  const el = typingEl?.querySelector('.typing-label');
+  if (el) el.textContent = label || '';
 }
 
 function removeTyping() {
@@ -1241,16 +1252,17 @@ function speak(text, bubbleEl) {
   const bodyEl = bubbleEl?.querySelector('.msg-body');
   const fallback = () => { if (bodyEl) bodyEl.textContent = text; };
 
-  if (muted || !getElk()) { fallback(); return; }
+  if (muted || !srvKeys.tts) { fallback(); return; }
 
   audioQ = audioQ.then(async () => {
     try {
-      const key = getElk();
       const vid = getElv();
-      const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${vid}/with-timestamps`, {
+      // Bridge proxies to ElevenLabs /with-timestamps and returns its JSON unchanged.
+      const r = await fetch(`/jarvis-api/tts?session=${encodeURIComponent(sessionTk)}`, {
         method: 'POST',
-        headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          voice_id: vid,
           text: stripMarkdown(text),
           model_id: 'eleven_turbo_v2',
           voice_settings: { stability: 0.5, similarity_boost: 0.8, style: 0.15 },
