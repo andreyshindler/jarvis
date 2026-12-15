@@ -1,0 +1,1597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>J.A.R.V.I.S</title>
+  <style>
+    :root {
+      --bg:       #050810;
+      --surface:  #060c15;
+      --border:   #0d2035;
+      --accent:   #00b4ff;
+      --accent2:  #00ffaa;
+      --text:     #8dc7e8;
+      --text-dim: #2e5a7a;
+      --text-hi:  #cce8f8;
+      --err:      #ff4c4c;
+      --ok:       #00ffaa;
+      --warn:     #f0a030;
+      --font:     'Courier New', 'Arial Hebrew', Arial, Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Login ───────────────────────────────────────────────────────────────── */
+    #login-screen {
+      position: fixed; inset: 0;
+      background: var(--bg);
+      display: flex; align-items: center; justify-content: center;
+      z-index: 200;
+    }
+    #login-screen.hidden { display: none; }
+    #login-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 40px 36px;
+      width: 340px;
+      max-width: 94vw;
+    }
+    #login-box h1 {
+      font-size: 1.3rem;
+      letter-spacing: .4em;
+      color: var(--accent);
+      text-align: center;
+      margin-bottom: 4px;
+    }
+    #login-box .sub {
+      text-align: center;
+      font-size: .65rem;
+      color: var(--text-dim);
+      margin-bottom: 32px;
+      letter-spacing: .15em;
+    }
+    .lf { margin-bottom: 18px; }
+    .lf label {
+      display: block; font-size: .62rem;
+      color: var(--text-dim); text-transform: uppercase;
+      letter-spacing: .12em; margin-bottom: 6px;
+    }
+    .lf input {
+      width: 100%; background: transparent;
+      border: none; border-bottom: 1px solid var(--border);
+      color: var(--text-hi); padding: 7px 4px;
+      font-family: var(--font); font-size: .88rem;
+      outline: none; transition: border-color .15s;
+    }
+    .lf input:focus { border-color: var(--accent); }
+    #login-btn {
+      width: 100%; background: transparent;
+      border: 1px solid var(--accent);
+      color: var(--accent); padding: 11px;
+      font-family: var(--font); font-size: .88rem;
+      letter-spacing: .2em; cursor: pointer;
+      margin-top: 12px; transition: background .15s, color .15s;
+      touch-action: manipulation;
+    }
+    #login-btn:hover { background: var(--accent); color: #000; }
+    #login-btn:disabled { opacity: .4; cursor: not-allowed; }
+    #login-err {
+      color: var(--err); font-size: .72rem;
+      text-align: center; margin-top: 10px; min-height: 16px;
+    }
+
+    /* ── Top bar ─────────────────────────────────────────────────────────────── */
+    #topbar {
+      display: flex; align-items: center;
+      gap: 12px; padding: 0 14px;
+      height: 34px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    #brand {
+      color: var(--accent); font-size: .8rem;
+      letter-spacing: .3em; font-weight: 700;
+    }
+    #dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--err); flex-shrink: 0;
+    }
+    #dot.connecting { background: var(--warn); animation: blink 1s infinite; }
+    #dot.connected  { background: var(--ok); }
+    #st { font-size: .65rem; color: var(--text-dim); flex: 1; letter-spacing: .08em; }
+    .tbtn {
+      background: none; border: 1px solid var(--border);
+      color: var(--text-dim); cursor: pointer;
+      padding: 3px 9px; font-family: var(--font);
+      font-size: .65rem; letter-spacing: .1em;
+      transition: border-color .15s, color .15s;
+      touch-action: manipulation;
+    }
+    .tbtn:hover  { border-color: var(--accent); color: var(--accent); }
+    .tbtn.active { border-color: var(--accent); color: var(--accent); }
+    .tbtn.muted  { border-color: var(--err); color: var(--err); }
+    .tbtn.hold   { border-color: var(--accent2); color: var(--accent2); }
+
+    /* ── Avatar panel ───────────────────────────────────────────────────────── */
+    #avatar-panel {
+      display: flex; align-items: center; justify-content: center;
+      padding: 18px 0 14px;
+      flex-shrink: 0;
+    }
+    #circle-wrap {
+      position: relative;
+      width: 280px; height: 280px;
+    }
+    #viz {
+      position: absolute;
+      top: -20px; left: -20px;
+      width: 320px; height: 320px;
+      pointer-events: none;
+    }
+    #circle {
+      position: absolute;
+      top: 20px; left: 20px;
+      width: 240px; height: 240px;
+      border-radius: 50%;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 40%, #071828 0%, #030608 70%);
+      border: 1.5px solid var(--accent);
+      box-shadow: 0 0 24px rgba(0,180,255,.2), 0 0 60px rgba(0,180,255,.07),
+                  inset 0 0 30px rgba(0,180,255,.06);
+      transition: border-color .4s, box-shadow .4s;
+    }
+    #circle.recording {
+      border-color: var(--accent2);
+      box-shadow: 0 0 28px rgba(0,255,170,.3), 0 0 70px rgba(0,255,170,.1),
+                  inset 0 0 30px rgba(0,255,170,.08);
+    }
+    #circle.speaking {
+      border-color: var(--accent);
+      box-shadow: 0 0 40px rgba(0,180,255,.4), 0 0 80px rgba(0,180,255,.15),
+                  inset 0 0 40px rgba(0,180,255,.1);
+    }
+    #circle-name {
+      font-size: 1rem; letter-spacing: .5em;
+      color: #fff; font-weight: 700;
+      text-shadow: 0 0 12px rgba(0,180,255,.7);
+    }
+    #circle-sub {
+      font-size: .55rem; letter-spacing: .25em;
+      color: var(--accent); margin-top: 6px;
+      transition: color .3s;
+    }
+    #circle.recording #circle-sub { color: var(--accent2); }
+    #circle.speaking  #circle-sub { color: var(--accent); }
+
+    /* ── Chat panel ─────────────────────────────────────────────────────────── */
+    #chat-panel {
+      flex: 1; display: flex; flex-direction: column;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      margin: 0 auto 14px;
+      width: 100%;
+      max-width: 660px;
+      background: var(--surface);
+    }
+    #scroll {
+      flex: 1; overflow-y: auto;
+      padding: 12px 16px;
+      display: flex; flex-direction: column; gap: 10px;
+      scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+    }
+    .msg { font-size: .8rem; line-height: 1.6; }
+    .msg-hdr { margin-bottom: 2px; }
+    .ts { color: var(--text-dim); font-size: .7rem; margin-right: 8px; }
+    .who-user { color: #4a9eff; letter-spacing: .05em; }
+    .who-ai   { color: var(--accent); letter-spacing: .05em; }
+    .msg-body {
+      color: var(--text-hi); white-space: pre-wrap;
+      word-break: break-word; padding-left: 2px;
+      unicode-bidi: plaintext;
+    }
+    /* RTL (Hebrew) message bubbles */
+    .msg-body:dir(rtl) {
+      text-align: right; letter-spacing: 0; padding-left: 0; padding-right: 2px;
+    }
+    #inp:dir(rtl) { letter-spacing: 0; text-align: right; }
+    .sys-msg {
+      align-self: center; font-size: .65rem;
+      color: var(--text-dim); letter-spacing: .08em;
+      padding: 2px 0;
+    }
+    .typing-wrap { display: flex; gap: 5px; align-items: center; padding: 4px 2px; }
+    .tdot {
+      width: 5px; height: 5px; border-radius: 50%;
+      background: var(--accent); animation: bounce 1.2s infinite;
+    }
+    .tdot:nth-child(2) { animation-delay: .2s; }
+    .tdot:nth-child(3) { animation-delay: .4s; }
+
+    /* ── Input area ─────────────────────────────────────────────────────────── */
+    #inp-area {
+      padding: 8px 12px;
+      border-top: 1px solid var(--border);
+      display: flex; gap: 6px; align-items: flex-end;
+      flex-shrink: 0;
+    }
+    #inp {
+      flex: 1; background: transparent;
+      border: none; border-bottom: 1px solid var(--border);
+      color: var(--text-hi); padding: 6px 4px;
+      font-family: var(--font); font-size: .8rem;
+      resize: none; outline: none;
+      min-height: 30px; max-height: 110px;
+      transition: border-color .15s; letter-spacing: .04em;
+    }
+    #inp::placeholder { color: var(--text-dim); letter-spacing: .1em; }
+    #inp:focus { border-color: var(--accent); }
+    #inp:disabled { opacity: .3; cursor: not-allowed; }
+    .ibtn {
+      background: none; border: 1px solid var(--border);
+      color: var(--text-dim); cursor: pointer;
+      padding: 5px 10px; font-family: var(--font);
+      font-size: .72rem; letter-spacing: .1em;
+      align-self: flex-end;
+      transition: border-color .15s, color .15s;
+    }
+    .ibtn:hover { border-color: var(--accent); color: var(--accent); }
+    .ibtn:disabled { opacity: .3; cursor: not-allowed; }
+    #mic.recording { border-color: var(--accent2); color: var(--accent2); animation: pulse 1s infinite; }
+    #mic-mode.hold { border-color: var(--accent2); color: var(--accent2); }
+    #send { border-color: var(--accent); color: var(--accent); }
+    #send:hover { background: var(--accent); color: #000; }
+
+    /* ── Camera pip ─────────────────────────────────────────────────────────── */
+    #cam-pip {
+      position: fixed; bottom: 14px; left: 14px;
+      width: 280px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #000;
+      display: none;
+      z-index: 60;
+      box-shadow: 0 0 18px rgba(0,180,255,.15);
+      user-select: none; -webkit-user-select: none;
+    }
+    #cam-pip.open { display: block; }
+    #cam-drag-bar {
+      height: 20px; background: rgba(5,8,16,.85);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 8px; cursor: grab; touch-action: none;
+    }
+    #cam-drag-bar:active { cursor: grabbing; }
+    #cam-pip-label {
+      font-size: .55rem; color: var(--accent);
+      letter-spacing: .15em; pointer-events: none;
+    }
+    #cam-drag-icon { color: var(--text-dim); font-size: .7rem; pointer-events: none; }
+    #cam-pip-video-wrap { position: relative; height: 170px; }
+    #cam-pip video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    #cam-select {
+      position: absolute; bottom: 5px; left: 6px; right: 6px;
+      background: rgba(5,8,16,.75); border: 1px solid var(--border);
+      color: var(--accent); font-family: var(--font);
+      font-size: .55rem; letter-spacing: .05em;
+      padding: 2px 4px; border-radius: 3px; outline: none;
+      cursor: pointer; touch-action: manipulation;
+    }
+    #cam-snap-indicator {
+      position: absolute; inset: 0;
+      background: rgba(0,180,255,.35);
+      display: none;
+    }
+    #cam-pip.snap #cam-snap-indicator { display: block; animation: camflash .25s ease-out forwards; border-radius: 0; }
+    @keyframes camflash { 0%{opacity:1} 100%{opacity:0} }
+    #ibtn.cam-on { border-color: var(--accent2); color: var(--accent2); }
+
+    /* ── Debug panel ─────────────────────────────────────────────────────────── */
+    #dbg {
+      position: fixed; right: 0; top: 34px; bottom: 0;
+      width: 320px; background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: none; flex-direction: column;
+      font-size: .65rem; z-index: 50;
+    }
+    #dbg.open { display: flex; }
+    #dbg-hdr {
+      padding: 6px 10px; color: var(--accent);
+      border-bottom: 1px solid var(--border);
+      letter-spacing: .15em; font-size: .65rem;
+    }
+    #dbg-log { flex: 1; overflow-y: auto; padding: 5px; }
+    .de { padding: 2px 5px; margin-bottom: 2px; color: var(--text-dim); word-break: break-all; }
+    .de.i { border-left: 2px solid var(--accent); }
+    .de.o { border-left: 2px solid var(--warn); }
+
+    /* ── DB viewer ──────────────────────────────────────────────────────────── */
+    #db-ov {
+      display: none; position: fixed; inset: 0;
+      background: rgba(0,0,0,.85); z-index: 100;
+      align-items: center; justify-content: center;
+    }
+    #db-ov.open { display: flex; }
+    #db-modal {
+      background: var(--surface); border: 1px solid var(--border);
+      width: 96vw; max-width: 1100px;
+      height: 85vh; display: flex; flex-direction: column;
+    }
+    #db-modal-hdr {
+      padding: 8px 12px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 12px;
+      color: var(--accent); font-size: .65rem; letter-spacing: .15em; flex-shrink: 0;
+    }
+    #db-total { flex: 1; color: var(--text-dim); font-size: .6rem; }
+    #db-table-wrap { flex: 1; overflow: auto; }
+    #db-table {
+      width: 100%; border-collapse: collapse;
+      font-size: .62rem; color: var(--text);
+    }
+    #db-table th {
+      position: sticky; top: 0; background: var(--surface);
+      padding: 6px 8px; text-align: left;
+      color: var(--accent); letter-spacing: .1em;
+      border-bottom: 1px solid var(--border); white-space: nowrap;
+    }
+    #db-table td {
+      padding: 5px 8px; border-bottom: 1px solid var(--border);
+      vertical-align: top; word-break: break-word;
+    }
+    #db-table tr:hover td { background: rgba(0,180,255,.04); }
+    #db-table td:nth-child(3),
+    #db-table td:nth-child(4) { max-width: 300px; white-space: pre-wrap; }
+    #db-table td:nth-child(5),
+    #db-table td:nth-child(6),
+    #db-table td:nth-child(7) { white-space: nowrap; color: var(--text-dim); }
+
+    /* ── Smart home panel ───────────────────────────────────────────────────── */
+    #sh-panel {
+      position: fixed; left: 0; top: 34px; bottom: 0;
+      width: 280px; background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: none; flex-direction: column;
+      font-size: .65rem; z-index: 50;
+    }
+    #sh-panel.open { display: flex; }
+    #sh-hdr {
+      padding: 6px 10px; color: var(--accent);
+      border-bottom: 1px solid var(--border);
+      letter-spacing: .15em; font-size: .65rem;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    #sh-body { flex: 1; overflow-y: auto; padding: 8px; }
+    .sh-card {
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: 6px; padding: 8px 10px; margin-bottom: 6px;
+    }
+    .sh-card-name {
+      color: var(--text-hi); margin-bottom: 4px;
+      letter-spacing: .05em; display: flex;
+      align-items: center; justify-content: space-between;
+    }
+    .sh-card-status { color: var(--text-dim); font-size: .6rem; letter-spacing: .05em; }
+    .sh-toggle {
+      background: none; border: 1px solid var(--border);
+      color: var(--text-dim); cursor: pointer; padding: 2px 8px;
+      font-family: var(--font); font-size: .6rem; letter-spacing: .1em;
+      transition: border-color .15s, color .15s; flex-shrink: 0;
+    }
+    .sh-toggle.on  { border-color: var(--ok); color: var(--ok); }
+    .sh-toggle:hover { border-color: var(--accent); color: var(--accent); }
+    .sh-toggle:disabled { opacity: .4; cursor: not-allowed; }
+    #sh-toast {
+      position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+      background: var(--surface); border: 1px solid var(--accent2);
+      color: var(--accent2); font-size: .65rem; letter-spacing: .1em;
+      padding: 6px 16px; border-radius: 4px; white-space: nowrap;
+      opacity: 0; pointer-events: none; z-index: 200;
+      transition: opacity .2s;
+    }
+    #sh-toast.show { opacity: 1; }
+    @media (max-width: 640px) {
+      #sh-panel { width: 85vw; }
+      #bsh { display: none; }
+    }
+
+    /* ── Settings overlay ────────────────────────────────────────────────────── */
+    #ov {
+      display: none; position: fixed; inset: 0;
+      background: rgba(0,0,0,.8); z-index: 100;
+      align-items: center; justify-content: center;
+    }
+    #ov.open { display: flex; }
+    #modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      width: 420px; max-width: 96vw;
+      max-height: 90vh; overflow-y: auto;
+      padding: 28px;
+    }
+    #modal h2 {
+      font-size: .8rem; color: var(--accent);
+      letter-spacing: .2em; margin-bottom: 24px;
+    }
+    .f { margin-bottom: 16px; }
+    .f label {
+      display: block; font-size: .62rem;
+      color: var(--text-dim); text-transform: uppercase;
+      letter-spacing: .1em; margin-bottom: 5px;
+    }
+    .f input {
+      width: 100%; background: transparent;
+      border: none; border-bottom: 1px solid var(--border);
+      color: var(--text-hi); padding: 6px 4px;
+      font-family: var(--font); font-size: .82rem; outline: none;
+      transition: border-color .15s;
+    }
+    .f input:focus { border-color: var(--accent); }
+    .hint { font-size: .62rem; color: var(--text-dim); margin-top: 5px; }
+    .acts { display: flex; gap: 10px; margin-top: 24px; }
+    .acts button {
+      flex: 1; padding: 9px; font-family: var(--font);
+      font-size: .75rem; letter-spacing: .15em; cursor: pointer;
+    }
+    #save   { background: var(--accent); border: none; color: #000; }
+    #cancel { background: none; border: 1px solid var(--border); color: var(--text-dim); }
+
+    /* ── Animations ──────────────────────────────────────────────────────────── */
+    @keyframes blink  { 0%,100%{opacity:1}50%{opacity:.2} }
+    @keyframes bounce { 0%,60%,100%{transform:translateY(0);opacity:.4}30%{transform:translateY(-5px);opacity:1} }
+    @keyframes pulse  { 0%,100%{opacity:1}50%{opacity:.4} }
+
+    /* ── Mobile ──────────────────────────────────────────────────────────────── */
+    @media (max-width: 640px) {
+      /* Avatar: scale down */
+      #circle-wrap { width: 170px; height: 170px; }
+      #viz { top: -12px; left: -12px; width: 194px; height: 194px; }
+      #circle { top: 12px; left: 12px; width: 146px; height: 146px; }
+      #circle-name { font-size: .78rem; letter-spacing: .25em; }
+      #circle-sub  { font-size: .48rem; letter-spacing: .12em; }
+      #avatar-panel { padding: 10px 0 6px; }
+
+      /* Topbar: hide debug, bigger tap targets */
+      #bdbg { display: none; }
+      .tbtn { padding: 5px 11px; }
+
+      /* Chat panel: full width, no bottom margin, flat bottom edge */
+      #chat-panel {
+        margin: 0 0 0;
+        border-radius: 12px 12px 0 0;
+        border-bottom: none;
+        border-left: none;
+        border-right: none;
+        max-width: 100%;
+      }
+
+      /* Input area: textarea full width on its own row, buttons below */
+      #inp-area {
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 7px 8px;
+        padding-bottom: max(7px, env(safe-area-inset-bottom));
+      }
+      #inp { order: -1; flex-basis: 100%; margin-bottom: 0; }
+      .ibtn { flex: 1; padding: 10px 4px; min-height: 36px; touch-action: manipulation; }
+      #send { touch-action: manipulation; }
+
+      /* Camera pip: smaller */
+      #cam-pip { width: 180px; }
+      #cam-pip-video-wrap { height: 110px; }
+
+      /* Login */
+      #login-box { padding: 28px 20px; }
+
+      /* Settings modal */
+      #modal { padding: 20px 14px; }
+    }
+
+    /* iPhone notch / home-indicator safe area */
+    body { padding-bottom: env(safe-area-inset-bottom); }
+  </style>
+</head>
+<body>
+
+<!-- ── Login ────────────────────────────────────────────────────────────────── -->
+<div id="login-screen">
+  <div id="login-box">
+    <h1>J.A.R.V.I.S</h1>
+    <div class="sub">OPENCLAW INTERFACE v3</div>
+    <div class="lf">
+      <label>Username</label>
+      <input id="l-user" type="text" autocomplete="username" placeholder="username">
+    </div>
+    <div class="lf">
+      <label>Password</label>
+      <input id="l-pass" type="password" autocomplete="current-password" placeholder="••••••••">
+    </div>
+    <button id="login-btn">INITIALIZE</button>
+    <div id="login-err"></div>
+  </div>
+</div>
+
+<!-- ── Top bar ───────────────────────────────────────────────────────────────── -->
+<div id="topbar">
+  <span id="brand">J.A.R.V.I.S</span>
+  <span id="dot"></span>
+  <span id="st">CONNECTING</span>
+  <button class="tbtn" id="bmute">MUTE</button>
+  <button class="tbtn" id="bsh">&#8962;</button>
+  <button class="tbtn" id="bdbg">DBG</button>
+  <button class="tbtn" id="bdb">DB</button>
+  <button class="tbtn" id="bset">CFG</button>
+</div>
+
+<!-- ── Avatar ────────────────────────────────────────────────────────────────── -->
+<div id="avatar-panel">
+  <div id="circle-wrap">
+    <canvas id="viz" width="320" height="320"></canvas>
+    <div id="circle">
+      <div id="circle-name">J.A.R.V.I.S</div>
+      <div id="circle-sub">READY</div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Chat ──────────────────────────────────────────────────────────────────── -->
+<div id="chat-panel">
+  <div id="scroll"></div>
+  <div id="inp-area">
+    <textarea id="inp" placeholder="INITIALIZE COMMAND…" disabled rows="1" dir="auto"></textarea>
+    <button class="ibtn" id="mic" disabled title="Voice input">MIC</button>
+    <button class="ibtn" id="mic-mode" title="Auto/Hold mode">AUTO</button>
+    <button class="ibtn" id="cam-btn" disabled title="Toggle camera">CAM</button>
+    <button class="ibtn" id="send" disabled>SEND</button>
+    <button class="ibtn" id="stop" style="display:none;border-color:var(--err);color:var(--err)">STOP</button>
+  </div>
+</div>
+
+<!-- ── Camera pip ───────────────────────────────────────────────────────────── -->
+<div id="cam-pip">
+  <div id="cam-drag-bar">
+    <span id="cam-pip-label">CAM_01</span>
+    <span id="cam-drag-icon">⠿</span>
+  </div>
+  <div id="cam-pip-video-wrap">
+    <video id="cam-video" autoplay playsinline muted></video>
+    <select id="cam-select" title="Select camera"></select>
+    <div id="cam-snap-indicator"></div>
+  </div>
+</div>
+<canvas id="cam-canvas" style="display:none"></canvas>
+
+<!-- ── Debug ─────────────────────────────────────────────────────────────────── -->
+<div id="dbg">
+  <div id="dbg-hdr">RAW EVENTS</div>
+  <div id="dbg-log"></div>
+</div>
+
+<!-- ── Smart home ────────────────────────────────────────────────────────────── -->
+<div id="sh-panel">
+  <div id="sh-hdr">
+    <span>SMART HOME</span>
+    <button class="tbtn" id="sh-refresh" style="font-size:.55rem;padding:2px 7px">&#8635;</button>
+  </div>
+  <div id="sh-body">
+    <div class="sys-msg" id="sh-loading" style="padding:16px 0">LOADING DEVICES...</div>
+  </div>
+</div>
+<div id="sh-toast"></div>
+
+<!-- ── DB viewer ─────────────────────────────────────────────────────────────── -->
+<div id="db-ov">
+  <div id="db-modal">
+    <div id="db-modal-hdr">
+      <span>QUERY LOG</span>
+      <span id="db-total"></span>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="tbtn" id="db-refresh" style="font-size:.55rem;padding:2px 8px">&#8635;</button>
+        <button class="tbtn" id="db-close" style="font-size:.55rem;padding:2px 8px">&#10005;</button>
+      </div>
+    </div>
+    <div id="db-table-wrap">
+      <table id="db-table">
+        <thead>
+          <tr>
+            <th>#</th><th>Time</th><th>Input</th><th>Output</th>
+            <th>In tok</th><th>Out tok</th><th>Cost $</th>
+          </tr>
+        </thead>
+        <tbody id="db-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ── Settings ──────────────────────────────────────────────────────────────── -->
+<div id="ov">
+  <div id="modal">
+    <h2>JARVIS CONFIGURATION</h2>
+    <div class="f">
+      <label>ElevenLabs Voice ID</label>
+      <input id="s-elv" type="text" placeholder="pNInz6obpgDQGcFmaJgB">
+      <div class="hint">Default: Adam (deep, Jarvis-like). Browse at elevenlabs.io/voice-library</div>
+    </div>
+    <div class="f">
+      <label>Voice input language</label>
+      <select id="s-lang" style="background:var(--surface);color:var(--text-hi);border:1px solid var(--border);padding:6px 4px;font-family:var(--font);font-size:.82rem;outline:none;width:100%">
+        <option value="en-US">English (en-US)</option>
+        <option value="he-IL">Hebrew / עברית (he-IL)</option>
+      </select>
+      <div class="hint">Language used by the microphone for speech-to-text.</div>
+    </div>
+    <div class="acts">
+      <button id="cancel">CANCEL</button>
+      <button id="save">SAVE</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── Config ────────────────────────────────────────────────────────────────────
+const DEF = { elk: '', elv: '', muted: 'false', lang: 'en-US' };
+const cfg = {
+  g: k => localStorage.getItem('j_' + k) ?? DEF[k],
+  s: (k, v) => localStorage.setItem('j_' + k, v),
+};
+
+// Keys fetched from server — override localStorage values
+const srvKeys = { elk: '', elv: '' };
+
+async function fetchServerConfig() {
+  try {
+    const r = await fetch(`/jarvis-api/config?session=${encodeURIComponent(sessionTk)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    if (data.elevenlabs_key)   srvKeys.elk = data.elevenlabs_key;
+    if (data.elevenlabs_voice) srvKeys.elv = data.elevenlabs_voice;
+  } catch (_) {}
+}
+
+function getElk() { return srvKeys.elk || cfg.g('elk'); }
+function getElv() { return cfg.g('elv') || srvKeys.elv || 'pNInz6obpgDQGcFmaJgB'; }
+// Note: DEF.elv is '' so cfg.g('elv') is empty when not set → falls through to srvKeys
+
+// ── Elements ──────────────────────────────────────────────────────────────────
+const $scroll   = document.getElementById('scroll');
+const $inp      = document.getElementById('inp');
+const $send     = document.getElementById('send');
+const $mic      = document.getElementById('mic');
+const $bmute    = document.getElementById('bmute');
+const $bdbg     = document.getElementById('bdbg');
+const $bset     = document.getElementById('bset');
+const $dot      = document.getElementById('dot');
+const $st       = document.getElementById('st');
+const $ov       = document.getElementById('ov');
+const $dbg      = document.getElementById('dbg');
+const $dbgLog   = document.getElementById('dbg-log');
+const $loginSc  = document.getElementById('login-screen');
+const $lUser    = document.getElementById('l-user');
+const $lPass    = document.getElementById('l-pass');
+const $lBtn     = document.getElementById('login-btn');
+const $lErr     = document.getElementById('login-err');
+const $circle   = document.getElementById('circle');
+const $circleSub = document.getElementById('circle-sub');
+const $viz      = document.getElementById('viz');
+const $micMode  = document.getElementById('mic-mode');
+
+const $bsh      = document.getElementById('bsh');
+const $shPanel  = document.getElementById('sh-panel');
+const $shBody   = document.getElementById('sh-body');
+const $shToast  = document.getElementById('sh-toast');
+const $stop     = document.getElementById('stop');
+const $bdb      = document.getElementById('bdb');
+const $dbOv     = document.getElementById('db-ov');
+const $dbTbody  = document.getElementById('db-tbody');
+const $dbTotal  = document.getElementById('db-total');
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let ws         = null;
+let kp         = null;
+let pending    = {};
+let typingEl   = null;
+let muted      = cfg.g('muted') === 'true';
+let dbgOpen    = false;
+let shOpen     = false;
+let shDevices  = [];
+let sessionTk  = sessionStorage.getItem('j_session');
+
+const deviceId = (() => {
+  const k = 'j_dev';
+  return localStorage.getItem(k) || (() => {
+    const id = crypto.randomUUID(); localStorage.setItem(k, id); return id;
+  })();
+})();
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+const b64u = buf =>
+  btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
+
+const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+function ts() {
+  return new Date().toLocaleTimeString('en-US', {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+}
+
+// ── Circle state ──────────────────────────────────────────────────────────────
+function setCircle(state, label) {
+  $circle.className = state || '';
+  if (label !== undefined) $circleSub.textContent = label;
+}
+
+// ── Shared AudioContext (iOS requires unlock via user gesture) ────────────────
+let audioCtx = null;
+
+function getAudioCtx() {
+  if (!audioCtx) audioCtx = new AudioContext();
+  return audioCtx;
+}
+
+async function resumeAudioCtx() {
+  const ctx = getAudioCtx();
+  if (ctx.state !== 'running') await ctx.resume();
+  return ctx;
+}
+
+// iOS unlock: everything MUST be synchronous within the gesture call stack.
+// Playing a silent buffer synchronously is the only reliable way to warm iOS Safari.
+function unlockAudioCtx() {
+  try {
+    const ctx = getAudioCtx();
+    // Start silent buffer synchronously — no .then(), no await
+    const buf = ctx.createBuffer(1, 1, ctx.sampleRate);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start(0);
+    // Also call resume synchronously (non-blocking)
+    if (ctx.state !== 'running') ctx.resume();
+  } catch (_) {}
+}
+
+// Run once on first gesture, then remove to avoid overhead
+function onFirstGesture() {
+  unlockAudioCtx();
+  ['touchstart', 'touchend', 'mousedown', 'keydown'].forEach(ev =>
+    document.removeEventListener(ev, onFirstGesture)
+  );
+}
+['touchstart', 'touchend', 'mousedown', 'keydown'].forEach(ev =>
+  document.addEventListener(ev, onFirstGesture, { passive: true })
+);
+
+// ── Canvas viz ────────────────────────────────────────────────────────────────
+const vizCtx = $viz.getContext('2d');
+let vizRAF = null;
+let vizAnalyser = null;
+let vizMode = 'idle'; // 'idle' | 'mic' | 'speaking'
+
+function startViz(analyser, mode) {
+  vizAnalyser = analyser;
+  vizMode = mode;
+  if (!vizRAF) vizFrame();
+}
+
+function stopViz() {
+  vizAnalyser = null;
+  vizMode = 'idle';
+  if (vizRAF) { cancelAnimationFrame(vizRAF); vizRAF = null; }
+  vizCtx.clearRect(0, 0, 320, 320);
+}
+
+function vizFrame() {
+  vizRAF = requestAnimationFrame(vizFrame);
+  vizCtx.clearRect(0, 0, 320, 320);
+  if (!vizAnalyser) return;
+
+  const data = new Uint8Array(vizAnalyser.frequencyBinCount);
+  vizAnalyser.getByteFrequencyData(data);
+  const bins = Math.min(48, data.length);
+  const avg = data.slice(0, bins).reduce((a, b) => a + b, 0) / bins / 255;
+
+  const cx = 160, cy = 160;
+  const baseR = 120;
+  const color = vizMode === 'mic' ? '0,255,170' : '0,180,255';
+
+  for (let i = 4; i >= 0; i--) {
+    const r = baseR + i * 12 + avg * (35 + i * 10);
+    const alpha = Math.max(0, (0.55 - i * 0.09) * (0.15 + avg * 0.85));
+    vizCtx.beginPath();
+    vizCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    vizCtx.strokeStyle = `rgba(${color},${alpha.toFixed(3)})`;
+    vizCtx.lineWidth = Math.max(0.5, 2.5 - i * 0.4);
+    vizCtx.stroke();
+  }
+}
+
+// Mic audio capture for visualization
+let micAudioCtx = null, micStream = null;
+
+async function startMicViz() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    micAudioCtx = new AudioContext();
+    const analyser = micAudioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    micAudioCtx.createMediaStreamSource(micStream).connect(analyser);
+    startViz(analyser, 'mic');
+  } catch (e) { /* permission denied or not supported */ }
+}
+
+function stopMicViz() {
+  stopViz();
+  micStream?.getTracks().forEach(t => t.stop());
+  micStream = null;
+  micAudioCtx?.close();
+  micAudioCtx = null;
+}
+
+// ── Login ─────────────────────────────────────────────────────────────────────
+async function doLogin() {
+  const username = $lUser.value.trim();
+  const password = $lPass.value;
+  if (!username || !password) { $lErr.textContent = 'Enter username and password.'; return; }
+  $lBtn.disabled = true; $lErr.textContent = '';
+  try {
+    const r = await fetch('/jarvis-api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    if (r.ok) {
+      const { token } = await r.json();
+      sessionTk = token;
+      sessionStorage.setItem('j_session', token);
+      $loginSc.classList.add('hidden');
+      await fetchServerConfig();
+      connect();
+    } else {
+      const { error } = await r.json().catch(() => ({}));
+      $lErr.textContent = error || 'Login failed.';
+      $lBtn.disabled = false;
+    }
+  } catch (e) {
+    $lErr.textContent = 'Cannot reach server: ' + e.message;
+    $lBtn.disabled = false;
+  }
+}
+$lBtn.addEventListener('click', doLogin);
+$lPass.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+$lUser.addEventListener('keydown', e => { if (e.key === 'Enter') $lPass.focus(); });
+
+// ── Keypair ───────────────────────────────────────────────────────────────────
+async function getKP() {
+  const raw = localStorage.getItem('j_kp');
+  if (raw) {
+    try {
+      const { priv, pub } = JSON.parse(raw);
+      const pk = await crypto.subtle.importKey('jwk', priv, { name: 'Ed25519' }, false, ['sign']);
+      return { privateKey: pk, publicRaw: pub };
+    } catch { localStorage.removeItem('j_kp'); }
+  }
+  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const pubBuf = await crypto.subtle.exportKey('raw', pair.publicKey);
+  const pub  = b64u(pubBuf);
+  const priv = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  localStorage.setItem('j_kp', JSON.stringify({ priv, pub }));
+  return { privateKey: pair.privateKey, publicRaw: pub };
+}
+
+async function sign(nonce) {
+  const bytes = new TextEncoder().encode(nonce);
+  const sig   = await crypto.subtle.sign('Ed25519', kp.privateKey, bytes);
+  return b64u(sig);
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+function wsURL() {
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${location.host}/jarvis/?session=${encodeURIComponent(sessionTk)}`;
+}
+
+function setStatus(cls, text) {
+  $dot.className  = cls;
+  $st.textContent = text.toUpperCase();
+  $inp.disabled   = cls !== 'connected';
+  $send.disabled  = cls !== 'connected';
+  $mic.disabled   = cls !== 'connected' || !('webkitSpeechRecognition' in window || 'SpeechRecognition' in window);
+  $camBtn.disabled = cls !== 'connected';
+  if (cls === 'connected') setCircle('', 'ONLINE');
+  else if (cls === 'connecting') setCircle('', 'CONNECTING');
+  else setCircle('', 'OFFLINE');
+}
+
+async function connect() {
+  if (ws) { ws.close(); ws = null; }
+  try { kp = await getKP(); }
+  catch {
+    addSys('Ed25519 not supported. Use Chrome 113+, Firefox 130+, or Edge 113+.');
+    return;
+  }
+  setStatus('connecting', 'Connecting…');
+  dbg('o', 'WS → ' + wsURL());
+  try { ws = new WebSocket(wsURL()); }
+  catch (e) { setStatus('', 'Failed'); addSys('Cannot open WebSocket: ' + e.message); return; }
+  ws.onopen    = () => dbg('o', 'Open — awaiting challenge…');
+  ws.onerror   = ()  => { setStatus('', 'Error'); addSys('Connection error.'); };
+  ws.onclose   = e   => {
+    ws = null;
+    pending = {};
+    // Code 1006 = abnormal closure (proxy rejected with 401)
+    if (e.code === 1006 && sessionTk) {
+      sessionTk = null;
+      sessionStorage.removeItem('j_session');
+      setStatus('', 'Session expired');
+      $loginSc.classList.remove('hidden');
+      $lErr.textContent = 'Session expired — please log in again.';
+    } else {
+      setStatus('', `Closed (${e.code})`);
+      addSys(`Disconnected (${e.code}).`);
+    }
+  };
+  ws.onmessage = async ev => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    dbg('i', JSON.stringify(m));
+    await handle(m);
+  };
+}
+
+function tx(obj) {
+  if (!ws || ws.readyState !== 1) return;
+  const s = JSON.stringify(obj);
+  ws.send(s); dbg('o', s);
+}
+
+async function handle(m) {
+  if (m.type === 'event' && m.event === 'connect.challenge') {
+    const { nonce } = m.payload;
+    const sig = await sign(nonce);
+    tx({
+      type: 'req', id: 'init', method: 'connect',
+      params: {
+        minProtocol: 3, maxProtocol: 3,
+        client: { id: 'cli', version: '1.0.0', platform: 'web', mode: 'cli' },
+        role: 'operator',
+        scopes: ['operator.read', 'operator.write', 'operator.admin'],
+        device: { id: deviceId, publicKey: kp.publicRaw, signature: sig, signedAt: Date.now(), nonce },
+      },
+    });
+    return;
+  }
+  if (m.type === 'res' && m.id === 'init') {
+    if (m.ok) { setStatus('connected', 'Connected'); addSys('SYSTEM ONLINE'); }
+    else { setStatus('', 'Auth failed'); addSys('Auth failed: ' + (m.error ?? 'unknown')); ws?.close(); }
+    return;
+  }
+  if (m.type === 'res' && pending[m.id]) {
+    clearTimeout(pending[m.id].timer);
+    delete pending[m.id];
+    if (!m.ok) { removeTyping(); addSys('Send error: ' + (m.error ?? 'unknown')); }
+    return;
+  }
+  if (m.type === 'event') {
+    if (m.event === 'jarvis.error') {
+      removeTyping();
+      pending = {};
+      addSys('⚠ ' + (m.payload?.message || 'Error'));
+      return;
+    }
+    if (m.event === 'chat' && m.payload?.state === 'final' && m.payload?.message?.role === 'assistant') {
+      let text = extractText(m);
+      if (text) {
+        const hadTuya = /\[TUYA:[^\]]+\]/.test(text);
+        text = text.replace(/\[TUYA:[^\]]+\]/g, '').trim();
+        removeTyping();
+        const bubble = addBubble('ai', '');
+        if (text) speak(text, bubble);
+        else if (bubble.querySelector('.msg-body')) bubble.querySelector('.msg-body').textContent = '';
+        if (hadTuya) { showToast('Device updated'); if (shOpen) loadShDevices(); }
+      }
+    }
+  }
+}
+
+function extractText(m) {
+  const p = m.payload;
+  if (!p) return null;
+  if (Array.isArray(p.message?.content)) {
+    const t = p.message.content.filter(c => c.type === 'text').map(c => c.text).join('');
+    if (t) return t.trim();
+  }
+  if (typeof p.message?.text === 'string' && p.message.text.trim()) return p.message.text.trim();
+  if (typeof p.data?.text === 'string' && p.data.text.trim()) return p.data.text.trim();
+  for (const k of ['text','content','body','response','reply']) {
+    if (typeof p[k] === 'string' && p[k].trim()) return p[k].trim();
+  }
+  if (Array.isArray(p.content)) {
+    const t = p.content.filter(c => c.type === 'text').map(c => c.text).join('');
+    if (t) return t.trim();
+  }
+  return null;
+}
+
+// ── Chat UI ───────────────────────────────────────────────────────────────────
+function addBubble(role, text, frameDataUrl) {
+  const d = document.createElement('div');
+  d.className = 'msg';
+  const who = role === 'user'
+    ? `<span class="who-user">YOU</span>`
+    : `<span class="who-ai">JARVIS</span>`;
+  const imgHtml = frameDataUrl
+    ? `<img src="${frameDataUrl}" style="display:block;max-width:180px;max-height:110px;border-radius:6px;margin-top:6px;border:1px solid var(--border);opacity:.85">`
+    : '';
+  d.innerHTML = `<div class="msg-hdr"><span class="ts">[${ts()}]</span>${who}</div>`
+              + `<div class="msg-body" dir="auto">${esc(text)}${imgHtml}</div>`;
+  $scroll.appendChild(d);
+  scrollBot();
+  return d;
+}
+
+function addSys(text) {
+  const d = document.createElement('div');
+  d.className = 'sys-msg';
+  d.textContent = `— ${text.toUpperCase()} —`;
+  $scroll.appendChild(d);
+  scrollBot();
+}
+
+function showTyping() {
+  if (typingEl) return;
+  typingEl = document.createElement('div');
+  typingEl.className = 'msg';
+  typingEl.innerHTML = `<div class="msg-hdr"><span class="ts">[${ts()}]</span><span class="who-ai">JARVIS</span></div>`
+    + `<div class="typing-wrap"><div class="tdot"></div><div class="tdot"></div><div class="tdot"></div></div>`;
+  $scroll.appendChild(typingEl);
+  scrollBot();
+  $send.style.display = 'none';
+  $stop.style.display = '';
+}
+
+function removeTyping() {
+  typingEl?.remove(); typingEl = null;
+  $stop.style.display = 'none';
+  $send.style.display = '';
+}
+function scrollBot()    { $scroll.scrollTop = $scroll.scrollHeight; }
+
+// ── Camera ────────────────────────────────────────────────────────────────────
+const $camBtn    = document.getElementById('cam-btn');
+const $camPip    = document.getElementById('cam-pip');
+const $camVideo  = document.getElementById('cam-video');
+const $camCanvas = document.getElementById('cam-canvas');
+const $camSelect = document.getElementById('cam-select');
+const $camDragBar = document.getElementById('cam-drag-bar');
+let camStream = null;
+
+// ── Drag cam PiP ──────────────────────────────────────────────────────────────
+(function initCamDrag() {
+  let drag = null;
+  // Restore saved position
+  try {
+    const p = JSON.parse(localStorage.getItem('j_campip') || 'null');
+    if (p) { $camPip.style.left = p.l; $camPip.style.top = p.t; $camPip.style.bottom = 'auto'; }
+  } catch (_) {}
+
+  $camDragBar.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    $camDragBar.setPointerCapture(e.pointerId);
+    const r = $camPip.getBoundingClientRect();
+    drag = { ox: e.clientX - r.left, oy: e.clientY - r.top };
+  });
+  $camDragBar.addEventListener('pointermove', e => {
+    if (!drag) return;
+    let x = e.clientX - drag.ox;
+    let y = e.clientY - drag.oy;
+    x = Math.max(0, Math.min(window.innerWidth  - $camPip.offsetWidth,  x));
+    y = Math.max(0, Math.min(window.innerHeight - $camPip.offsetHeight, y));
+    $camPip.style.left   = x + 'px';
+    $camPip.style.top    = y + 'px';
+    $camPip.style.bottom = 'auto';
+    $camPip.style.right  = 'auto';
+  });
+  $camDragBar.addEventListener('pointerup', () => {
+    if (!drag) return;
+    drag = null;
+    try { localStorage.setItem('j_campip', JSON.stringify({ l: $camPip.style.left, t: $camPip.style.top })); } catch (_) {}
+  });
+})();
+
+async function populateCameras() {
+  try {
+    // Need at least one getUserMedia call first to get device labels
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter(d => d.kind === 'videoinput');
+    $camSelect.innerHTML = '';
+    cams.forEach((d, i) => {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Camera ${i + 1}`;
+      $camSelect.appendChild(opt);
+    });
+  } catch (e) { /* silent */ }
+}
+
+async function startCamera(deviceId) {
+  if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+  try {
+    const constraints = deviceId
+      ? { video: { deviceId: { exact: deviceId } }, audio: false }
+      : { video: true, audio: false };
+    camStream = await navigator.mediaDevices.getUserMedia(constraints);
+    $camVideo.srcObject = camStream;
+    $camPip.classList.add('open');
+    $camBtn.classList.add('cam-on');
+    $camBtn.textContent = 'CAM ●';
+    // Populate list now that we have permission
+    await populateCameras();
+    // Set select to active device
+    const activeId = camStream.getVideoTracks()[0]?.getSettings().deviceId;
+    if (activeId) $camSelect.value = activeId;
+  } catch (e) {
+    addSys('Camera error: ' + e.message);
+  }
+}
+
+function stopCamera() {
+  camStream?.getTracks().forEach(t => t.stop());
+  camStream = null;
+  $camVideo.srcObject = null;
+  $camPip.classList.remove('open');
+  $camBtn.classList.remove('cam-on');
+  $camBtn.textContent = 'CAM';
+}
+
+function captureFrame() {
+  if (!camStream) return null;
+  const w = $camVideo.videoWidth  || 640;
+  const h = $camVideo.videoHeight || 480;
+  // Resize to max 800px wide to keep payload under 512KB limit
+  const MAX_W = 800;
+  const dw = w > MAX_W ? MAX_W : w;
+  const dh = w > MAX_W ? Math.round(h * MAX_W / w) : h;
+  $camCanvas.width  = dw;
+  $camCanvas.height = dh;
+  $camCanvas.getContext('2d').drawImage($camVideo, 0, 0, dw, dh);
+  $camPip.classList.add('snap');
+  setTimeout(() => $camPip.classList.remove('snap'), 300);
+  return $camCanvas.toDataURL('image/jpeg', 0.7);
+}
+
+$camBtn.addEventListener('click', () => {
+  if (camStream) stopCamera(); else startCamera();
+});
+
+// Switch camera when user picks a different device
+$camSelect.addEventListener('change', () => {
+  if (camStream) startCamera($camSelect.value);
+});
+
+// ── Send ──────────────────────────────────────────────────────────────────────
+async function sendMsg() {
+  const text = $inp.value.trim();
+  if (!text || !ws || ws.readyState !== 1) return;
+  $inp.value = ''; $inp.style.height = 'auto';
+
+  const frame = captureFrame();
+  addBubble('user', text, frame);
+  showTyping();
+
+  let msgText = text;
+  if (frame) {
+    try {
+      const host = cfg.g('host') || location.hostname;
+      const r = await fetch(`https://${host}/jarvis-api/upload-image?session=${encodeURIComponent(sessionTk)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: frame }),
+      });
+      const j = await r.json();
+      if (j.url) {
+        msgText = `${text}\n\n[Camera image: ${j.url}]`;
+      }
+    } catch (e) {
+      log('Upload failed: ' + e.message);
+    }
+  }
+
+  const params = { message: msgText, idempotencyKey: crypto.randomUUID(), sessionKey: 'default' };
+  const id = params.idempotencyKey;
+  tx({ type: 'req', id, method: 'chat.send', params });
+  pending[id] = { timer: setTimeout(() => { removeTyping(); delete pending[id]; }, 120_000) };
+}
+
+// ── TTS ───────────────────────────────────────────────────────────────────────
+let audioQ = Promise.resolve();
+
+function stripMarkdown(t) {
+  return t
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/\*(.+?)\*/g, '$1')
+    .replace(/`{1,3}[^`]*`{1,3}/g, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^[-*+]\s+/gm, '')
+    .replace(/^\d+\.\s+/gm, '')
+    .replace(/\[(.+?)\]\(.+?\)/g, '$1')
+    .replace(/^>\s+/gm, '')
+    .replace(/_{1,2}(.+?)_{1,2}/g, '$1')
+    .replace(/~~(.+?)~~/g, '$1')
+    .trim();
+}
+
+function speak(text, bubbleEl) {
+  const bodyEl = bubbleEl?.querySelector('.msg-body');
+  const fallback = () => { if (bodyEl) bodyEl.textContent = text; };
+
+  if (muted || !getElk()) { fallback(); return; }
+
+  audioQ = audioQ.then(async () => {
+    try {
+      const key = getElk();
+      const vid = getElv();
+      const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${vid}/with-timestamps`, {
+        method: 'POST',
+        headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: stripMarkdown(text),
+          model_id: 'eleven_turbo_v2',
+          voice_settings: { stability: 0.5, similarity_boost: 0.8, style: 0.15 },
+        }),
+      });
+      if (!r.ok) { dbg('i', 'EL error ' + r.status); fallback(); return; }
+      const data = await r.json();
+
+      const chars  = data.alignment?.characters || [];
+      const starts = data.alignment?.character_start_times_seconds || [];
+      const words = [];
+      let w = '', ws2 = 0;
+      for (let i = 0; i < chars.length; i++) {
+        if (/\S/.test(chars[i])) { if (!w) ws2 = starts[i]; w += chars[i]; }
+        else if (w) { words.push({ word: w, start: ws2 }); w = ''; }
+      }
+      if (w) words.push({ word: w, start: ws2 });
+
+      if (!words.length) { fallback(); return; }
+
+      const raw = atob(data.audio_base64);
+      const buf = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) buf[i] = raw.charCodeAt(i);
+
+      // Use shared AudioContext — avoids iOS autoplay block on HTMLAudioElement
+      const ctx = getAudioCtx();
+
+      // decodeAudioData: use callback form for iOS Safari < 14.5 compatibility
+      const audioBuffer = await new Promise((resolve, reject) =>
+        ctx.decodeAudioData(buf.buffer, resolve, reject)
+      );
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(analyser);
+      analyser.connect(ctx.destination);
+
+      if (bodyEl) bodyEl.textContent = '';
+      let revealed = 0;
+      let startAt = 0;
+
+      function tick() {
+        const elapsed = ctx.currentTime - startAt;
+        while (revealed < words.length && words[revealed].start <= elapsed) {
+          if (bodyEl) {
+            bodyEl.textContent += (revealed > 0 ? ' ' : '') + words[revealed].word;
+            scrollBot();
+          }
+          revealed++;
+        }
+        if (revealed < words.length) requestAnimationFrame(tick);
+      }
+
+      setCircle('speaking', 'SPEAKING');
+      startViz(analyser, 'speaking');
+
+      // Resume right before start — iOS may re-suspend between user gesture and here
+      await resumeAudioCtx();
+
+      await new Promise(res => {
+        src.onended = () => {
+          if (bodyEl && revealed < words.length) {
+            bodyEl.textContent = words.map(ww => ww.word).join(' ');
+            scrollBot();
+          }
+          stopViz();
+          setCircle('', 'ONLINE');
+          res();
+        };
+        startAt = ctx.currentTime;
+        src.start();
+        requestAnimationFrame(tick);
+      });
+    } catch (e) { dbg('i', 'TTS: ' + e.message); fallback(); stopViz(); setCircle('', 'ONLINE'); }
+  });
+}
+
+// ── Debug ─────────────────────────────────────────────────────────────────────
+function dbg(dir, text) {
+  const d = document.createElement('div');
+  d.className = 'de ' + dir;
+  d.textContent = (dir === 'i' ? '← ' : '→ ') + text;
+  $dbgLog.appendChild(d);
+  if ($dbgLog.children.length > 300) $dbgLog.firstChild.remove();
+  $dbgLog.scrollTop = $dbgLog.scrollHeight;
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────────
+$send.addEventListener('click', () => { unlockAudioCtx(); sendMsg(); });
+$inp.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); unlockAudioCtx(); sendMsg(); }
+});
+$inp.addEventListener('input', () => {
+  $inp.style.height = 'auto';
+  $inp.style.height = Math.min($inp.scrollHeight, 110) + 'px';
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== ' ') return;
+  const tag = document.activeElement?.tagName;
+  if (tag === 'TEXTAREA' || tag === 'INPUT') {
+    if (document.activeElement === $inp && $inp.value.trim() !== '') return;
+  }
+  if ($mic.disabled) return;
+  e.preventDefault();
+  $mic.click();
+});
+
+// ── Voice input ───────────────────────────────────────────────────────────────
+let recognition  = null;
+let micTranscript = '';
+let micHoldMode  = false;
+
+$micMode.addEventListener('click', () => {
+  micHoldMode = !micHoldMode;
+  $micMode.textContent = micHoldMode ? 'HOLD' : 'AUTO';
+  $micMode.classList.toggle('hold', micHoldMode);
+});
+
+function startMic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { addSys('Speech recognition not supported in this browser'); return; }
+  micTranscript = '';
+  recognition = new SR();
+  recognition.lang = cfg.g('lang');
+  recognition.continuous = micHoldMode;
+  recognition.interimResults = micHoldMode;
+  $mic.classList.add('recording');
+  setCircle('recording', 'LISTENING');
+  startMicViz();
+
+  recognition.onresult = e => {
+    if (micHoldMode) {
+      let final = '';
+      for (const result of e.results) { if (result.isFinal) final += result[0].transcript; }
+      micTranscript = final;
+      let interim = '';
+      for (const result of e.results) { if (!result.isFinal) interim += result[0].transcript; }
+      $inp.value = micTranscript + (interim ? ' ' + interim : '');
+    } else {
+      micTranscript = e.results[0][0].transcript.trim();
+      $inp.value = micTranscript;
+    }
+    $inp.style.height = 'auto';
+    $inp.style.height = Math.min($inp.scrollHeight, 110) + 'px';
+  };
+
+  recognition.onerror = e => { if (e.error !== 'aborted') addSys('Mic error: ' + e.error); };
+  recognition.onend = () => {
+    recognition = null;
+    $mic.classList.remove('recording');
+    stopMicViz();
+    setCircle('', 'ONLINE');
+    $inp.value = micTranscript;
+    if (micTranscript.trim()) sendMsg();
+  };
+  recognition.start();
+}
+
+$mic.addEventListener('click', () => {
+  unlockAudioCtx();
+  if (recognition) { recognition.stop(); return; }
+  startMic();
+});
+
+// ── Header buttons ────────────────────────────────────────────────────────────
+$stop.addEventListener('click', () => {
+  removeTyping();
+  pending = {};
+  audioQ = Promise.resolve();
+  if (ws) {
+    const old = ws;
+    ws = null;          // null first so onclose doesn't show "Disconnected"
+    old.onclose = null; // prevent onclose side-effects
+    old.close();
+  }
+  connect();
+});
+
+$bmute.addEventListener('click', () => {
+  muted = !muted;
+  cfg.s('muted', muted ? 'true' : 'false');
+  $bmute.classList.toggle('muted', muted);
+  $bmute.textContent = muted ? 'UNMUTE' : 'MUTE';
+});
+
+$bdbg.addEventListener('click', () => {
+  dbgOpen = !dbgOpen;
+  $dbg.classList.toggle('open', dbgOpen);
+  $bdbg.classList.toggle('active', dbgOpen);
+});
+
+// ── Smart home panel ──────────────────────────────────────────────────────────
+let _toastT = null;
+function showToast(msg) {
+  $shToast.textContent = msg;
+  $shToast.classList.add('show');
+  clearTimeout(_toastT);
+  _toastT = setTimeout(() => $shToast.classList.remove('show'), 2500);
+}
+
+async function tuyaDevices() {
+  const r = await fetch(`/jarvis-api/tuya/devices?session=${encodeURIComponent(sessionTk)}`);
+  const json = await r.json();
+  if (!r.ok) throw new Error(json.error || 'HTTP ' + r.status);
+  return json.devices || [];
+}
+
+async function tuyaControl(deviceId, commands) {
+  const r = await fetch(`/jarvis-api/tuya/control?session=${encodeURIComponent(sessionTk)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId, commands }),
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+function renderShDevices(devices) {
+  $shBody.innerHTML = '';
+  if (!devices.length) {
+    const d = document.createElement('div');
+    d.className = 'sys-msg'; d.textContent = '— NO DEVICES FOUND —';
+    $shBody.appendChild(d); return;
+  }
+  devices.forEach(dev => {
+    const statusArr = dev.status || [];
+    const swItem = statusArr.find(s => s.code === 'switch_1') || statusArr.find(s => s.code === 'switch');
+    const hasSwitch = swItem !== undefined;
+    const isOn = hasSwitch && swItem.value === true;
+    const card = document.createElement('div');
+    card.className = 'sh-card';
+    card.innerHTML = `
+      <div class="sh-card-name">
+        <span>${esc(dev.name || dev.id)}</span>
+        ${hasSwitch ? `<button class="sh-toggle${isOn ? ' on' : ''}" data-id="${esc(dev.id)}" data-code="${esc(swItem.code)}" data-on="${isOn}">${isOn ? 'ON' : 'OFF'}</button>` : ''}
+      </div>
+      <div class="sh-card-status">${esc(dev.category || '')}${dev.online !== undefined ? ' · ' + (dev.online ? 'ONLINE' : 'OFFLINE') : ''}</div>`;
+    $shBody.appendChild(card);
+  });
+  $shBody.querySelectorAll('.sh-toggle').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const currentOn = btn.dataset.on === 'true';
+      const newVal = !currentOn;
+      btn.disabled = true;
+      try {
+        await tuyaControl(btn.dataset.id, [{ code: btn.dataset.code, value: newVal }]);
+        btn.dataset.on = String(newVal);
+        btn.textContent = newVal ? 'ON' : 'OFF';
+        btn.classList.toggle('on', newVal);
+        showToast('Device updated');
+      } catch (e) {
+        showToast('Control failed: ' + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+async function loadShDevices() {
+  $shBody.innerHTML = '<div class="sys-msg" style="padding:16px 0">LOADING DEVICES...</div>';
+  try {
+    shDevices = await tuyaDevices();
+    renderShDevices(shDevices);
+  } catch (e) {
+    $shBody.innerHTML = `<div class="sys-msg">— ERROR: ${esc(e.message.toUpperCase())} —</div>`;
+  }
+}
+
+$bsh.addEventListener('click', () => {
+  shOpen = !shOpen;
+  $shPanel.classList.toggle('open', shOpen);
+  $bsh.classList.toggle('active', shOpen);
+  if (shOpen && !shDevices.length) loadShDevices();
+});
+document.getElementById('sh-refresh').addEventListener('click', loadShDevices);
+
+$bset.addEventListener('click', () => {
+  document.getElementById('s-elv').value  = cfg.g('elv');
+  document.getElementById('s-lang').value = cfg.g('lang');
+  $ov.classList.add('open');
+});
+
+document.getElementById('cancel').addEventListener('click', () => $ov.classList.remove('open'));
+document.getElementById('save').addEventListener('click', () => {
+  cfg.s('elv',  document.getElementById('s-elv').value.trim().replace(/^pNInz6obpgDQGcFmaJgB$/, ''));
+  cfg.s('lang', document.getElementById('s-lang').value);
+  $ov.classList.remove('open');
+});
+$ov.addEventListener('click', e => { if (e.target === $ov) $ov.classList.remove('open'); });
+
+// ── DB viewer ─────────────────────────────────────────────────────────────────
+async function loadDbQueries() {
+  $dbTbody.innerHTML = '<tr><td colspan="7" class="sys-msg" style="padding:12px 8px">LOADING...</td></tr>';
+  try {
+    const r = await fetch(`/jarvis-api/db/queries?session=${encodeURIComponent(sessionTk)}&limit=200`);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
+    $dbTotal.textContent = `${data.total} TOTAL QUERIES`;
+    $dbTbody.innerHTML = '';
+    if (!data.rows.length) {
+      $dbTbody.innerHTML = '<tr><td colspan="7" class="sys-msg" style="padding:12px 8px">— NO QUERIES YET —</td></tr>';
+      return;
+    }
+    data.rows.forEach(row => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${row.id}</td>
+        <td>${esc(row.ts || '')}</td>
+        <td>${esc((row.user_input || '').slice(0, 200))}</td>
+        <td>${esc((row.jarvis_output || '').slice(0, 300))}</td>
+        <td>${row.input_tokens ?? '—'}</td>
+        <td>${row.output_tokens ?? '—'}</td>
+        <td>${row.cost_usd != null ? '$' + row.cost_usd.toFixed(5) : '—'}</td>`;
+      $dbTbody.appendChild(tr);
+    });
+  } catch (e) {
+    $dbTbody.innerHTML = `<tr><td colspan="7" class="sys-msg">— ERROR: ${esc(e.message.toUpperCase())} —</td></tr>`;
+  }
+}
+
+$bdb.addEventListener('click', () => {
+  $dbOv.classList.add('open');
+  $bdb.classList.add('active');
+  loadDbQueries();
+});
+document.getElementById('db-close').addEventListener('click', () => {
+  $dbOv.classList.remove('open');
+  $bdb.classList.remove('active');
+});
+document.getElementById('db-refresh').addEventListener('click', loadDbQueries);
+$dbOv.addEventListener('click', e => { if (e.target === $dbOv) { $dbOv.classList.remove('open'); $bdb.classList.remove('active'); } });
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+// Clear old baked-in default voice so server/user choice takes effect
+if (localStorage.getItem('j_elv') === 'pNInz6obpgDQGcFmaJgB') localStorage.removeItem('j_elv');
+if (muted) { $bmute.classList.add('muted'); $bmute.textContent = 'UNMUTE'; }
+if (sessionTk) { $loginSc.classList.add('hidden'); fetchServerConfig().then(connect); }
+</script>
+</body>
+</html>

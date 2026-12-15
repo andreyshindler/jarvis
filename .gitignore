@@ -1,0 +1,10 @@
+﻿node_modules/
+dist/
+build/
+.next/
+.env
+.env.*
+*.log
+.DS_Store
+.claude/*.lock
+.claude/settings.local.json

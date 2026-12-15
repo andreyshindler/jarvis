@@ -1,0 +1,15 @@
+[Unit]
+Description=JARVIS Proxy (OpenClaw web bridge)
+After=network.target
+
+[Service]
+ExecStart=/home/komodo/jarvis-venv/bin/python3 /home/komodo/projects/jarvis/jarvis-proxy.py
+Restart=always
+RestartSec=5
+User=komodo
+WorkingDirectory=/home/komodo/projects/jarvis
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
