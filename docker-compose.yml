@@ -1,0 +1,36 @@
+services:
+  jarvis:
+    build:
+      context: .
+      args:
+        UID: ${JARVIS_UID:-1000}
+        GID: ${JARVIS_GID:-1000}
+    image: jarvis:latest
+    container_name: jarvis
+    restart: unless-stopped
+    init: false            # tini is already the entrypoint
+    # Only reachable from the VPS itself; nginx (TLS) is the public entry point.
+    ports:
+      - "127.0.0.1:18788:18788"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      # Secrets, login, sessions, usage DB, uploads, logs (host: ./data)
+      - ./data:/data
+      # Jarvis's own notes (host: ./memory)
+      - ./memory:/agent/memory
+      # Claude Code login + conversation history (survives rebuilds)
+      - claude-home:/home/jarvis
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 2g
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  claude-home:

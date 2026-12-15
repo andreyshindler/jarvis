@@ -4,32 +4,41 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A standalone, no-build web chat interface for a self-hosted [OpenClaw](https://openclaw.ai) AI gateway running on a VPS. The user also accesses OpenClaw via Telegram — this page is an additional channel, not a replacement.
+JARVIS: a personal voice/text assistant web page whose "brain" is **Claude Code** running
+headless in a Docker container on a VPS, supervised by **tmux**. (It used to be a front-end
+for an OpenClaw gateway; the page still speaks the small slice of the OpenClaw WebSocket
+protocol it was written for, and the bridge emulates it.)
 
-- **[jarvis.html](jarvis.html)** — the entire frontend: one self-contained HTML file, no framework, no bundler, no npm.
-- **[jarvis-proxy.py](jarvis-proxy.py)** — Python aiohttp proxy (port 18788): handles login, issues session tokens, signs the OpenClaw challenge with the real CLI device keypair, proxies WebSocket frames bidirectionally.
-- **[nginx-jarvis.conf](nginx-jarvis.conf)** — nginx location blocks to paste into the existing VPS `server {}`.
-- **[jarvis-proxy.service](jarvis-proxy.service)** — systemd unit for the proxy.
-
-## Deployment (VPS: srv1515969.hstgr.cloud, user: komodo)
-
-```bash
-# Deploy frontend only
-scp jarvis.html komodo@srv1515969.hstgr.cloud:/home/komodo/projects/jarvis/jarvis.html
-
-# Deploy proxy (requires restart)
-scp jarvis-proxy.py komodo@srv1515969.hstgr.cloud:/home/komodo/projects/jarvis/jarvis-proxy.py
-ssh -t komodo@srv1515969.hstgr.cloud sudo systemctl restart jarvis-proxy
-
-# Deploy both at once
-scp jarvis.html jarvis-proxy.py komodo@srv1515969.hstgr.cloud:/home/komodo/projects/jarvis/
-ssh -t komodo@srv1515969.hstgr.cloud sudo systemctl restart jarvis-proxy
-
-# Check logs
-sudo journalctl -u jarvis-proxy.service -f
+```
+browser (app/jarvis.html) ──HTTPS/WSS──> nginx ──> container "jarvis" :18788
+                                                      app/jarvis_proxy.py  (aiohttp bridge)
+                                                        └─ per message: claude -p --resume <id> (cwd /agent)
 ```
 
-Page served at `https://srv1515969.hstgr.cloud/jarvis/`.
+- **[app/jarvis.html](app/jarvis.html)** — the entire frontend: one self-contained HTML file, no framework, no bundler, no npm.
+- **[app/jarvis_proxy.py](app/jarvis_proxy.py)** — the bridge: login, sessions, page, uploads, Tuya + history endpoints, WebSocket → Claude Code.
+- **[app/set_password.py](app/set_password.py)** — sets the web login (`./scripts/jarvis.sh passwd`).
+- **[agent/](agent/)** — Claude's workspace inside the container (`/agent`):
+  - [JARVIS.md](agent/JARVIS.md) — persona/system prompt (`--append-system-prompt-file`)
+  - [permissions.json](agent/permissions.json) — tool allowlist (`--allowedTools` / `--disallowedTools`)
+  - [tools/tuya.py](agent/tools/tuya.py) — Tuya CLI Claude may run; also imported by the bridge
+  - `memory/` — Jarvis's own notes (bind-mounted from `./memory` on the host)
+- **[Dockerfile](Dockerfile)**, **[docker-compose.yml](docker-compose.yml)**, **[docker/](docker/)** — image, tmux layout ([start.sh](docker/start.sh)), [jarvis-claude](docker/jarvis-claude).
+- **[scripts/jarvis.sh](scripts/jarvis.sh)** — host helper: `up | down | attach | login | passwd | logs | status | shell | update | new-chat`.
+- **[nginx-jarvis.conf](nginx-jarvis.conf)** — location blocks for the VPS `server {}`.
+
+## Deployment (VPS: srv1515969.hstgr.cloud, user: komodo, repo at ~/jarvis)
+
+```bash
+# Ship a change (code is baked into the image)
+git push   # from your PC
+ssh komodo@srv1515969.hstgr.cloud 'cd ~/jarvis && ./scripts/jarvis.sh update'
+
+# Watch it live (tmux: 0 bridge, 1 chat transcript, 2 claude shell; Ctrl-b d to detach)
+ssh -t komodo@srv1515969.hstgr.cloud 'cd ~/jarvis && ./scripts/jarvis.sh attach'
+```
+
+Page served at `https://srv1515969.hstgr.cloud/jarvis`. First-time setup and migration: [README.md](README.md).
 
 ## Architecture
 
@@ -38,55 +47,45 @@ Page served at `https://srv1515969.hstgr.cloud/jarvis/`.
 All logic is inline JavaScript in a single file. Key sections:
 
 - **Config** — `cfg.g/s` wrappers over `localStorage`, prefixed `j_`. Defaults pre-filled for this VPS.
-- **Login** — POSTs `{username, password}` to `/jarvis-api/login`, gets `{token}` back, stored in `sessionStorage` as `j_session` (survives refresh, cleared on tab close). WebSocket URL includes `?session=TOKEN`.
-- **Keypair** — Ed25519 keypair generated once via Web Crypto API, persisted in `localStorage` as JWK (`j_kp`). The browser sends a connect frame but the proxy intercepts and replaces it with a signed one using the server-side CLI device keypair.
-- **Connection flow** — `connect()` opens a WebSocket to `wss://host/jarvis/?session=TOKEN`. Proxy handles the OpenClaw challenge/auth. On `hello-ok` the UI unlocks. `pending = {}` reset on close.
-- **Messaging** — `chat.send` RPC with `{message, idempotencyKey, sessionKey:"default"}`. Only `chat` events with `state:"final"` and `message.role:"assistant"` are rendered. `extractText()` reads `payload.message.content[0].text`.
-- **Multi-device routing** — handled entirely in the proxy (`awaiting_chat` counter). The browser renders whatever the proxy sends — no client-side filtering.
-- **TTS** — ElevenLabs `/v1/text-to-speech/{voice_id}/with-timestamps`. `stripMarkdown(text)` is **always** called before sending to ElevenLabs. Words appear in the bubble in sync as audio plays via `requestAnimationFrame` + character alignment timing. `audioQ` promise chain prevents overlap. Voice resolved via `getElv()`: user-saved (`j_elv` in localStorage) → server default (`srvKeys.elv` from `/config`) → hardcoded Adam fallback (`pNInz6obpgDQGcFmaJgB`). ElevenLabs key resolved via `getElk()`: server key (`srvKeys.elk`) → localStorage fallback.
-- **iOS audio** — Shared `AudioContext` (`getAudioCtx()`). `unlockAudioCtx()` plays a silent 1-sample buffer **synchronously** (no `.then()`, no `await`) on first user gesture via `onFirstGesture` listener. Called again explicitly on Send click and MIC click. `decodeAudioData` uses callback form for iOS < 14.5 compat. `await resumeAudioCtx()` called immediately before `src.start()`.
-- **Voice input** — Web Speech API mic button. Two modes toggled by `#mic-mode`: **Auto** (silence auto-sends) and **Hold** (continuous, manual stop). Space bar toggles mic when input is empty. Language (EN/HE) configurable in settings, saved to `cfg` as `lang`.
-- **Hebrew / RTL** — `dir="auto"` on textarea and `.msg-body`. `unicode-bidi: plaintext` on `.msg-body`. CSS `:dir(rtl)` zeroes letter-spacing and right-aligns. Font stack includes `'Arial Hebrew'`.
-- **Camera PiP** — Draggable via pointer events on `#cam-drag-bar`. Position saved/restored from `localStorage` (`j_campip`). Frames captured at max 800px wide, JPEG 0.7 quality. Upload flow: `POST /jarvis-api/upload-image?session=TOKEN` → proxy saves to `/home/komodo/projects/jarvis/uploads/<uuid>.jpg` → browser gets back `{url}` → URL embedded in message as `[Camera image: https://...]`.
-- **Server config** — after login (and on session restore), `fetchServerConfig()` calls `GET /jarvis-api/config?session=TOKEN` and populates `srvKeys.elk` / `srvKeys.elv` from `/home/komodo/projects/jarvis/apikeys.json`. The ElevenLabs API key is never stored in the browser.
-- **Debug panel** — toggle shows all raw inbound/outbound WebSocket frames.
+- **Login** — POSTs `{username, password}` to `/jarvis-api/login`, gets `{token}` back (the bridge also sets an HttpOnly cookie), stored in `sessionStorage` as `j_session`. WebSocket URL includes `?session=TOKEN`.
+- **Keypair** — Ed25519 keypair generated via Web Crypto and sent in the `connect` frame. Vestigial from OpenClaw: the bridge ignores it.
+- **Connection flow** — `connect()` opens `wss://host/jarvis/?session=TOKEN`. Bridge sends `connect.challenge`, page answers `connect`, bridge replies `hello-ok`, UI unlocks.
+- **Messaging** — `chat.send` with `{message, idempotencyKey, sessionKey:"default"}`; bridge acks with a `res` immediately (clears the page's 120 s timer) and later sends a `chat` event with `state:"final"`. `extractText()` reads `payload.message.content[0].text`. `jarvis.error` events show as system messages; `jarvis.status` events (`payload.label`, e.g. "Searching the web…") are shown next to the typing dots via `setTypingLabel()`. A final event with `payload.jarvis.devicesChanged` shows the "Device updated" toast and refreshes the smart-home panel.
+- **TTS** — `POST /jarvis-api/tts` `{voice_id, text, model_id, voice_settings}`; the bridge forwards to ElevenLabs `/v1/text-to-speech/{voice_id}/with-timestamps` with the server-side key and returns its JSON unchanged. `stripMarkdown(text)` is **always** called before sending to ElevenLabs. Words appear in sync via `requestAnimationFrame` + character alignment. `audioQ` promise chain prevents overlap. Voice: `j_elv` → `srvKeys.elv` → Adam fallback (`pNInz6obpgDQGcFmaJgB`). TTS is used only if `srvKeys.tts` (server has a key).
+- **iOS audio** — Shared `AudioContext` (`getAudioCtx()`). `unlockAudioCtx()` plays a silent buffer **synchronously** on first gesture, Send click and MIC click. `decodeAudioData` callback form. `await resumeAudioCtx()` right before `src.start()`.
+- **Voice input** — Web Speech API; **Auto** / **Hold** modes (`#mic-mode`). Space toggles mic when input empty. EN/HE in settings (`lang`).
+- **Hebrew / RTL** — `dir="auto"`, `unicode-bidi: plaintext`, `:dir(rtl)` CSS, `'Arial Hebrew'` font.
+- **Camera PiP** — draggable (`#cam-drag-bar`, position in `j_campip`). Frames max 800 px, JPEG 0.7. `POST /jarvis-api/upload-image` → bridge saves to `/data/uploads/<uuid>.jpg` and returns `{url:"upload://<file>"}` → page appends `[Camera image: upload://…]` to the message.
+- **Server config** — `GET /jarvis-api/config` returns `{tts_available, elevenlabs_voice}` from `/data/apikeys.json` (never the key).
+- **Smart home panel / history** — `/jarvis-api/tuya/*`, `/jarvis-api/db/queries`.
+- **Debug panel** — shows all raw WebSocket frames.
 
-### jarvis-proxy.py
+### jarvis_proxy.py (bridge)
 
-- Runs on `127.0.0.1:18788` via systemd (`jarvis-proxy.service`, user: komodo).
-- Sessions persisted to `~/.openclaw/jarvis-sessions.json` (survive proxy restart).
-- Auth config: `~/.openclaw/jarvis-auth.json` (`{username, pass_hash}`). Password hashed with PBKDF2-SHA256, salt `jarvis-proxy-v1`, 100k iterations.
-- Device keypair: `~/.openclaw/jarvis-device.json` — must be the **real CLI device** converted from `~/.openclaw/identity/device.json` (PEM → raw base64url). Token in `openclaw.json` is bound to device `6dcd8a37...`; any other device causes `DEVICE_AUTH_DEVICE_ID_MISMATCH`.
-- Signature: signs `v3|deviceId|clientId|clientMode|role|scopes|signedAtMs|token|nonce|platform|deviceFamily` joined by `|`. Function: `sign_device_auth()`.
-- **Multi-device routing** — `awaiting_chat` counter per WebSocket session. Incremented when browser sends `chat.send`, decremented on `state:"final"` chat event. Non-matching sessions' chat events are dropped — prevents other open devices from receiving responses.
-- **API keys** — `GET /config?session=TOKEN` reads `/home/komodo/projects/jarvis/apikeys.json` and returns `{elevenlabs_key, elevenlabs_voice}`. Format: `{"elevenlabs": "xi_...", "elevenlabs_voice": "voiceId"}`. File must be `chmod 600`.
-- **Image upload** — `POST /upload-image?session=TOKEN` accepts `{data: "data:image/jpeg;base64,..."}`, saves to `UPLOAD_DIR` (`/home/komodo/projects/jarvis/uploads/`), returns `{url}`. 2 MB limit.
-- **Camera image injection** — `_inject_camera_image(obj)` called on every `chat.send`. Detects `[Camera image: URL]` pattern in message text, reads the file from `UPLOAD_DIR`, replaces the tag with `[image: URL]`, and injects `params.attachments = [{name, mimeType, url, data}]` with both the public URL and raw base64. This runs in the proxy so Claude receives actual image bytes regardless of what the browser sends.
-- Message forwarding blocked until `hello-ok` (`connected = True`). Browser's own `connect` frames are dropped.
+- Listens on `0.0.0.0:18788` in the container; compose publishes it on `127.0.0.1:18788` only.
+- State in `/data` (host `./data`): `jarvis-auth.json`, `sessions.json` (token → expiry), `claude-session.json`, `apikeys.json`, `jarvis.db`, `uploads/`, `logs/{bridge,chat}.log`.
+- **Auth** — PBKDF2-SHA256 with random salt (`pbkdf2_sha256$iters$salt$hash`); old fixed-salt hashes still verify. Login rate limit: 5 failures / 15 min per IP (`X-Real-IP`) → 429. Sessions expire (`JARVIS_SESSION_TTL_DAYS`). Token accepted from cookie or `?session=`.
+- **Claude** — `ClaudeAgent.ask()` runs `claude -p --input-format stream-json --output-format stream-json --verbose --permission-mode dontAsk` + `agent_policy_args()` (+ `--model`, `--resume <id>`), cwd `/agent`, message on stdin (text + base64 image blocks). An `asyncio.Lock` serializes turns (one shared conversation). Session id saved from `system`/`result` events. Failed resume → retries once with a new conversation. `/new` or `/reset` starts a new conversation.
+- **Status / devices** — each `tool_use` in Claude's stream → `jarvis.status` `{message, label}` (`_tool_label()`); a Bash `tools/tuya.py set` marks the reply `devicesChanged`.
+- **TTS proxy** — `handle_tts` validates voice/model ids, caps text at 5000 chars, reads the key from `apikeys.json` per request (`JARVIS_ELEVENLABS_URL` overrides the endpoint for tests).
+- **Replies go only to the WebSocket that sent the message.** Every exchange is logged to SQLite (real usage + `total_cost_usd`) and `logs/chat.log` (tmux window 1).
+- **Images** — `extract_images()` only accepts `[0-9a-f]{32}.(jpg|png)` names from `/data/uploads`; uploads are pruned after `JARVIS_UPLOAD_RETENTION_DAYS`. Uploads are not publicly served.
 
-### nginx-jarvis.conf
+### Container / tmux
 
-Inside the VPS `server {}` block (file: `/etc/nginx/sites-enabled/strava-bot`):
-- `location /jarvis-api/` → `http://127.0.0.1:18788/` (HTTP: login + image upload)
-- `location /jarvis/` → `http://127.0.0.1:18788/ws` (WebSocket, upgrade headers set, 3600s timeouts)
-- `location = /jarvis` → static HTML via `root /home/komodo/projects/jarvis; try_files /jarvis.html =404`
-- `location /jarvis-uploads/` → `alias /home/komodo/projects/jarvis/uploads/` (camera snapshots served to AI)
-
-## OpenClaw WebSocket Protocol (v3)
-
-- **Frame types:** `{type:"req", id, method, params}` / `{type:"res", id, ok, payload|error}` / `{type:"event", event, payload}`
-- **Handshake:** server sends `connect.challenge` → proxy signs full v3 payload with CLI device key → sends `connect` with `auth.token` + `device` → server replies with `hello-ok`
-- **Send message:** `chat.send` with `{message, idempotencyKey, sessionKey}`
-- **Response events:** `{type:"event", event:"chat", payload:{state:"final", message:{role:"assistant", content:[{type:"text", text:"..."}]}}}`
-- **Gateway default port:** `18789` (loopback only; nginx → proxy → gateway)
-- **Client identity:** `{id:"webchat-ui", version:"1.0.0", platform:"web", mode:"webchat"}` — must match paired device in `~/.openclaw/devices/paired.json`
+- Image: node:22 + python venv (aiohttp) + `@anthropic-ai/claude-code` + tmux, user `jarvis` (uid = host user), `tini` → [docker/start.sh](docker/start.sh).
+- tmux session `jarvis`: window 0 `bridge` (auto-restart loop), 1 `chat` (`tail -F chat.log`), 2 `claude` (run `jarvis-claude` to open the web conversation interactively with the same persona/allowlist).
+- Volumes: `./data:/data`, `./memory:/agent/memory`, named `claude-home:/home/jarvis` (Claude login + transcripts). Hardening: `cap_drop: ALL`, `no-new-privileges`, mem/pids limits, no docker socket.
+- Claude auth: subscription login via `./scripts/jarvis.sh login` (persists in `claude-home`), or `CLAUDE_CODE_OAUTH_TOKEN` in `.env` from `claude setup-token`.
 
 ## Rules for future changes
 
-- **TTS text must always go through `stripMarkdown()`** before being sent to ElevenLabs. Never pass raw AI response text directly to TTS.
-- **Multi-device isolation is in the proxy** (`awaiting_chat` counter). Do not reintroduce browser-side counters.
-- **iOS audio**: `unlockAudioCtx()` must be called **synchronously** inside click/touch handlers — never inside `.then()` or `async` functions. Use `decodeAudioData` callback form. Call `await resumeAudioCtx()` immediately before `src.start()`.
-- **Camera injection**: `_inject_camera_image()` in the proxy is the canonical place to handle image data. Do not try to send raw base64 from the browser — the proxy reads the saved file and injects `{url, data}` into `params.attachments`. Confirmed working end-to-end.
-- **ElevenLabs key is server-side only** — stored in `apikeys.json`, served via `/config`, never in browser localStorage. Voice ID is user-overridable via settings (`j_elv`). `DEF.elv` must stay `''` (empty) so `cfg.g('elv')` falls through to `srvKeys.elv` when no user override is set.
-- Deploy with `scp` after every change to jarvis.html or jarvis-proxy.py.
-- After changing jarvis-proxy.py always restart: `sudo systemctl restart jarvis-proxy` (use `ssh -t` for interactive sudo).
+- **Tool permissions live in `agent/permissions.json` and are passed as CLI flags.** Do not move them into `agent/.claude/settings.json`: Claude Code ignores workspace permission rules until the folder is trusted interactively, so headless Jarvis would silently lose its tools. Keep `--permission-mode dontAsk` so anything not allowed is denied, and never allow general `Bash`, reads of `/data`, or `~/.claude`.
+- Persona changes go in `agent/JARVIS.md`. Note: a conversation keeps the system prompt it started with; use `/new` to pick up changes.
+- **TTS text must always go through `stripMarkdown()`** before ElevenLabs.
+- **Replies are routed per WebSocket in the bridge.** Do not add browser-side filtering.
+- **iOS audio**: `unlockAudioCtx()` synchronously inside click/touch handlers; `decodeAudioData` callback form; `await resumeAudioCtx()` right before `src.start()`.
+- **Camera images**: the bridge (`extract_images`) is the only place image bytes are read and sent to Claude. Don't send base64 over the WebSocket from the browser.
+- **ElevenLabs key never reaches the browser.** It lives in `/data/apikeys.json` and is used only by the bridge's `/tts`. Don't add it back to `/config` or localStorage. `DEF.elv` must stay `''`.
+- The bridge must keep emulating: `connect.challenge` → `connect` → `res{id:'init',ok:true}`; `chat.send` → immediate `res` → `chat` event `state:"final"`.
+- Test bridge changes locally with a fake `claude` (set `CLAUDE_BIN`, `JARVIS_DATA`, `JARVIS_AGENT_DIR`, `JARVIS_COOKIE_SECURE=0`, `JARVIS_PORT`).

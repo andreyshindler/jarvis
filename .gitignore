@@ -1,10 +1,16 @@
-﻿node_modules/
+node_modules/
 dist/
 build/
 .next/
 .env
 .env.*
+!.env.example
 *.log
 .DS_Store
 .claude/*.lock
 .claude/settings.local.json
+
+# Runtime state on the VPS (secrets, sessions, DB, uploads, Jarvis's notes)
+data/
+memory/
+__pycache__/

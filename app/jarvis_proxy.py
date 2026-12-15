@@ -1,0 +1,743 @@
+#!/usr/bin/env python3
+"""
+JARVIS bridge — sits between the browser (jarvis.html) and Claude Code.
+
+- Serves jarvis.html, handles login, issues expiring session tokens.
+- Speaks the small slice of the old OpenClaw WebSocket protocol the page uses
+  (connect.challenge -> connect -> hello-ok, chat.send -> chat final event),
+  so jarvis.html works unchanged.
+- Answers each chat.send by running Claude Code headless:
+      claude -p --resume <session> --input-format stream-json --output-format stream-json
+  inside the agent workspace (AGENT_DIR), whose CLAUDE.md is Jarvis's persona and whose
+  .claude/settings.json is the tool allowlist. --permission-mode dontAsk denies anything
+  not on that allowlist.
+- One shared conversation: the Claude session id is kept in DATA_DIR/claude-session.json,
+  so the same conversation can be opened in tmux with `jarvis-claude`.
+- Logs every exchange (with real token usage and cost) to SQLite and to logs/chat.log.
+
+Requires: pip install aiohttp
+"""
+
+import aiohttp, asyncio, base64, hashlib, json, logging, os, re, secrets, sqlite3, sys, time, uuid
+from aiohttp import web
+
+# ── Settings (env) ────────────────────────────────────────────────────────────
+
+DATA_DIR    = os.environ.get('JARVIS_DATA', '/data')
+AGENT_DIR   = os.environ.get('JARVIS_AGENT_DIR', '/agent')
+HTML_FILE   = os.environ.get('JARVIS_HTML', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'jarvis.html'))
+HOST        = os.environ.get('JARVIS_HOST', '0.0.0.0')
+PORT        = int(os.environ.get('JARVIS_PORT', '18788'))
+CLAUDE_BIN  = os.environ.get('CLAUDE_BIN', 'claude')
+CLAUDE_MODEL = os.environ.get('JARVIS_MODEL', '').strip()
+CLAUDE_TIMEOUT = int(os.environ.get('JARVIS_TIMEOUT', '600'))
+SESSION_TTL = int(os.environ.get('JARVIS_SESSION_TTL_DAYS', '30')) * 86400
+UPLOAD_RETENTION = int(os.environ.get('JARVIS_UPLOAD_RETENTION_DAYS', '7')) * 86400
+COOKIE_SECURE = os.environ.get('JARVIS_COOKIE_SECURE', '1') != '0'
+ELEVENLABS_URL = os.environ.get('JARVIS_ELEVENLABS_URL', 'https://api.elevenlabs.io').rstrip('/')
+
+AUTH_FILE     = os.path.join(DATA_DIR, 'jarvis-auth.json')
+SESSIONS_FILE = os.path.join(DATA_DIR, 'sessions.json')
+CLAUDE_SESSION_FILE = os.path.join(DATA_DIR, 'claude-session.json')
+APIKEYS_FILE  = os.path.join(DATA_DIR, 'apikeys.json')
+DB_FILE       = os.path.join(DATA_DIR, 'jarvis.db')
+UPLOAD_DIR    = os.path.join(DATA_DIR, 'uploads')
+LOG_DIR       = os.path.join(DATA_DIR, 'logs')
+CHAT_LOG      = os.path.join(LOG_DIR, 'chat.log')
+UPLOAD_MAX_BYTES = 2 * 1024 * 1024
+
+COOKIE_NAME = 'jarvis_session'
+LOGIN_MAX_FAILS = 5
+LOGIN_WINDOW = 15 * 60
+
+for d in (DATA_DIR, UPLOAD_DIR, LOG_DIR):
+    os.makedirs(d, exist_ok=True)
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+log = logging.getLogger('jarvis')
+
+sys.path.insert(0, os.path.join(AGENT_DIR, 'tools'))
+try:
+    import tuya  # agent/tools/tuya.py
+except Exception as e:  # pragma: no cover
+    tuya = None
+    log.warning('Tuya module unavailable: %s', e)
+
+
+# ── Small helpers ─────────────────────────────────────────────────────────────
+
+def _read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def _write_json_private(path, obj):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(obj, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def chat_log(line):
+    ts = time.strftime('%H:%M:%S')
+    try:
+        with open(CHAT_LOG, 'a', encoding='utf-8') as f:
+            f.write(f'[{ts}] {line}\n')
+    except OSError:
+        pass
+
+
+# ── Query database ────────────────────────────────────────────────────────────
+
+def _db_init():
+    con = sqlite3.connect(DB_FILE)
+    con.execute('''CREATE TABLE IF NOT EXISTS queries (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts            TEXT    NOT NULL,
+        user_input    TEXT,
+        jarvis_output TEXT,
+        input_tokens  INTEGER,
+        output_tokens INTEGER,
+        total_tokens  INTEGER,
+        cost_usd      REAL
+    )''')
+    con.commit()
+    con.close()
+
+
+def _db_write(user_input, jarvis_output, input_tokens, output_tokens, cost_usd):
+    ts = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())
+    total = (input_tokens or 0) + (output_tokens or 0) or None
+    con = sqlite3.connect(DB_FILE)
+    con.execute(
+        'INSERT INTO queries (ts, user_input, jarvis_output, input_tokens, output_tokens, total_tokens, cost_usd) '
+        'VALUES (?,?,?,?,?,?,?)',
+        (ts, user_input, jarvis_output, input_tokens, output_tokens, total, cost_usd))
+    con.commit()
+    con.close()
+
+
+async def db_log_query(*args):
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, _db_write, *args)
+    except Exception as e:
+        log.error('DB write failed: %s', e)
+
+
+# ── Auth: passwords, sessions, rate limiting ─────────────────────────────────
+
+LEGACY_SALT = b'jarvis-proxy-v1'  # hashes created by the old OpenClaw proxy
+
+
+def hash_password(password, iterations=200_000):
+    salt = secrets.token_bytes(16)
+    h = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, iterations).hex()
+    return f'pbkdf2_sha256${iterations}${base64.b64encode(salt).decode()}${h}'
+
+
+def verify_password(password, stored):
+    if not stored:
+        return False
+    if stored.startswith('pbkdf2_sha256$'):
+        try:
+            _, iters, salt_b64, h = stored.split('$')
+            calc = hashlib.pbkdf2_hmac('sha256', password.encode(), base64.b64decode(salt_b64), int(iters)).hex()
+        except ValueError:
+            return False
+        return secrets.compare_digest(calc, h)
+    # Legacy format: hex digest with fixed salt, 100k iterations
+    calc = hashlib.pbkdf2_hmac('sha256', password.encode(), LEGACY_SALT, 100_000).hex()
+    return secrets.compare_digest(calc, stored)
+
+
+def _load_sessions():
+    raw = _read_json(SESSIONS_FILE, {})
+    now = time.time()
+    return {t: exp for t, exp in raw.items() if exp > now} if isinstance(raw, dict) else {}
+
+
+sessions = _load_sessions()
+login_failures = {}  # ip -> [timestamps]
+
+
+def session_valid(token):
+    if not token:
+        return False
+    exp = sessions.get(token)
+    if exp is None:
+        return False
+    if exp < time.time():
+        sessions.pop(token, None)
+        _write_json_private(SESSIONS_FILE, sessions)
+        return False
+    return True
+
+
+def request_token(request):
+    return request.cookies.get(COOKIE_NAME) or request.query.get('session', '')
+
+
+def authorized(request):
+    return session_valid(request_token(request))
+
+
+def unauthorized():
+    return web.json_response({'error': 'Unauthorized'}, status=401)
+
+
+def client_ip(request):
+    return request.headers.get('X-Real-IP') or request.remote or '?'
+
+
+def too_many_failures(ip):
+    now = time.time()
+    fails = [t for t in login_failures.get(ip, []) if now - t < LOGIN_WINDOW]
+    login_failures[ip] = fails
+    return len(fails) >= LOGIN_MAX_FAILS
+
+
+# ── Claude Code runner ────────────────────────────────────────────────────────
+
+PERSONA_FILE     = os.path.join(AGENT_DIR, 'JARVIS.md')
+PERMISSIONS_FILE = os.path.join(AGENT_DIR, 'permissions.json')
+
+
+def agent_policy_args():
+    """Persona + tool allowlist as CLI flags.
+
+    Passed on the command line on purpose: Claude Code ignores permission rules in a
+    workspace's .claude/settings.json until that folder has been trusted interactively.
+    Re-read on every call so edits apply without a restart.
+    """
+    args = []
+    if os.path.exists(PERSONA_FILE):
+        args += ['--append-system-prompt-file', PERSONA_FILE]
+    perms = _read_json(PERMISSIONS_FILE, {})
+    if perms.get('allow'):
+        args += ['--allowedTools', *perms['allow']]
+    if perms.get('deny'):
+        args += ['--disallowedTools', *perms['deny']]
+    return args
+
+
+class ClaudeAgent:
+    """Runs one Claude Code turn at a time against a single shared conversation."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.session_id = _read_json(CLAUDE_SESSION_FILE, {}).get('session_id')
+
+    def _save_session(self, sid):
+        self.session_id = sid
+        _write_json_private(CLAUDE_SESSION_FILE, {'session_id': sid, 'updated': int(time.time())})
+
+    def reset(self):
+        self.session_id = None
+        try:
+            os.remove(CLAUDE_SESSION_FILE)
+        except FileNotFoundError:
+            pass
+
+    def _cmd(self, resume):
+        cmd = [CLAUDE_BIN, '-p',
+               '--input-format', 'stream-json',
+               '--output-format', 'stream-json', '--verbose',
+               '--permission-mode', 'dontAsk']
+        cmd += agent_policy_args()
+        if CLAUDE_MODEL:
+            cmd += ['--model', CLAUDE_MODEL]
+        if resume and self.session_id:
+            cmd += ['--resume', self.session_id]
+        return cmd
+
+    async def ask(self, text, images=(), on_progress=None):
+        async with self.lock:
+            resumed = bool(self.session_id)
+            res = await self._run(text, images, on_progress, resume=True)
+            if res.get('error') and resumed and not res.get('got_result'):
+                # Stored session could not be resumed (deleted, corrupted) — start fresh once.
+                log.warning('Resume failed (%s) — starting a new conversation', res['error'])
+                self.reset()
+                res = await self._run(text, images, on_progress, resume=False)
+            return res
+
+    async def _run(self, text, images, on_progress, resume):
+        content = [{'type': 'image', 'source': {'type': 'base64', 'media_type': mt, 'data': b64}}
+                   for mt, b64 in images]
+        content.append({'type': 'text', 'text': text})
+        line = json.dumps({'type': 'user', 'message': {'role': 'user', 'content': content}}) + '\n'
+
+        cmd = self._cmd(resume)
+        log.info('Running: %s', ' '.join(cmd))
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=AGENT_DIR,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            limit=16 * 1024 * 1024)
+        proc.stdin.write(line.encode())
+        await proc.stdin.drain()
+        proc.stdin.close()
+
+        out = {'text': '', 'usage': {}, 'cost': None, 'error': None, 'got_result': False,
+               'devices_changed': False}
+        texts = []
+        stderr_task = asyncio.create_task(proc.stderr.read())
+
+        async def consume():
+            async for raw in proc.stdout:
+                try:
+                    ev = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                t = ev.get('type')
+                if ev.get('session_id') and t in ('system', 'result'):
+                    self._save_session(ev['session_id'])
+                if t == 'assistant':
+                    for block in ev.get('message', {}).get('content', []) or []:
+                        if block.get('type') == 'text' and block.get('text'):
+                            texts.append(block['text'])
+                        elif block.get('type') == 'tool_use':
+                            desc = _describe_tool(block)
+                            chat_log(f'  ⚙ {desc}')
+                            if _is_device_change(block):
+                                out['devices_changed'] = True
+                            if on_progress:
+                                await on_progress(desc, _tool_label(block))
+                elif t == 'result':
+                    out['got_result'] = True
+                    out['usage'] = ev.get('usage') or {}
+                    out['cost'] = ev.get('total_cost_usd')
+                    if ev.get('is_error') or ev.get('subtype') != 'success':
+                        out['error'] = ev.get('result') or ev.get('subtype') or 'Claude Code error'
+                    else:
+                        out['text'] = (ev.get('result') or '').strip() or (texts[-1].strip() if texts else '')
+                    return  # one turn per process
+
+        try:
+            await asyncio.wait_for(consume(), timeout=CLAUDE_TIMEOUT)
+        except asyncio.TimeoutError:
+            out['error'] = f'Timed out after {CLAUDE_TIMEOUT}s'
+        finally:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+        stderr = (await stderr_task).decode(errors='replace').strip()
+        if not out['got_result'] and not out['error']:
+            out['error'] = stderr[-500:] or f'Claude Code exited with code {proc.returncode}'
+        if out['error']:
+            log.error('Claude error: %s | stderr: %s', out['error'], stderr[-500:])
+        return out
+
+
+def _describe_tool(block):
+    name = block.get('name', '?')
+    inp = block.get('input') or {}
+    detail = inp.get('command') or inp.get('query') or inp.get('url') or inp.get('file_path') or inp.get('pattern') or ''
+    return f'{name} {str(detail)[:120]}'.strip()
+
+
+def _bash_command(block):
+    return str((block.get('input') or {}).get('command', '')) if block.get('name') == 'Bash' else ''
+
+
+def _is_device_change(block):
+    return 'tools/tuya.py set' in _bash_command(block)
+
+
+def _tool_label(block):
+    """Short, human status line for the page's typing indicator."""
+    name, cmd = block.get('name', ''), _bash_command(block)
+    if name == 'WebSearch':
+        return 'Searching the web…'
+    if name == 'WebFetch':
+        return 'Reading a web page…'
+    if 'tools/tuya.py set' in cmd:
+        return 'Controlling your devices…'
+    if 'tools/tuya.py' in cmd:
+        return 'Checking your devices…'
+    if name in ('Write', 'Edit'):
+        return 'Saving a note…'
+    if name in ('Read', 'Glob', 'Grep'):
+        return 'Checking my notes…'
+    return 'Working on it…'
+
+
+def friendly_error(err):
+    low = (err or '').lower()
+    if any(k in low for k in ('/login', 'not logged in', 'invalid api key', 'oauth', 'authentication', 'unauthorized')):
+        return 'Claude Code is not logged in. On the server run: ./scripts/jarvis.sh login'
+    if 'limit' in low and ('usage' in low or 'rate' in low or 'reached' in low):
+        return f'Claude usage limit reached: {err}'
+    return f'Claude error: {err}'
+
+
+agent = ClaudeAgent()
+
+
+# ── Camera images ─────────────────────────────────────────────────────────────
+
+_CAM_RE = re.compile(r'\[Camera image: (\S+?)\]')
+_UPLOAD_NAME_RE = re.compile(r'^[0-9a-f]{32}\.(jpg|png)$')
+
+
+def extract_images(message):
+    """Pull [Camera image: ...] tags out of the text; return (clean_text, [(media_type, b64)])."""
+    images = []
+    for ref in _CAM_RE.findall(message):
+        fname = ref.rstrip('/').split('/')[-1]
+        if not _UPLOAD_NAME_RE.match(fname):
+            log.warning('Ignoring unexpected image reference: %s', ref)
+            continue
+        try:
+            with open(os.path.join(UPLOAD_DIR, fname), 'rb') as f:
+                data = f.read()
+        except OSError as e:
+            log.error('Cannot read upload %s: %s', fname, e)
+            continue
+        mt = 'image/png' if fname.endswith('.png') else 'image/jpeg'
+        images.append((mt, base64.b64encode(data).decode()))
+    clean = _CAM_RE.sub('', message).strip()
+    if images:
+        clean += '\n\n(A camera snapshot from my device is attached.)'
+    return clean, images
+
+
+def prune_uploads():
+    cutoff = time.time() - UPLOAD_RETENTION
+    for name in os.listdir(UPLOAD_DIR):
+        p = os.path.join(UPLOAD_DIR, name)
+        try:
+            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                os.remove(p)
+        except OSError:
+            pass
+
+
+# ── HTTP handlers ─────────────────────────────────────────────────────────────
+
+async def handle_health(request):
+    return web.json_response({'ok': True})
+
+
+async def handle_page(request):
+    return web.FileResponse(HTML_FILE, headers={'Cache-Control': 'no-cache',
+                                                 'Content-Type': 'text/html; charset=utf-8'})
+
+
+async def handle_login(request):
+    ip = client_ip(request)
+    if too_many_failures(ip):
+        log.warning('Login rate-limited for %s', ip)
+        return web.json_response({'error': 'Too many attempts — try again later'}, status=429)
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({'error': 'Invalid JSON'}, status=400)
+    auth = _read_json(AUTH_FILE, None)
+    if not auth:
+        return web.json_response({'error': 'Server not configured (run: ./scripts/jarvis.sh passwd)'}, status=500)
+    username, password = data.get('username', ''), data.get('password', '')
+    ok_user = secrets.compare_digest(str(username), str(auth.get('username', '')))
+    if ok_user and verify_password(password, auth.get('pass_hash', '')):
+        token = secrets.token_urlsafe(32)
+        sessions[token] = time.time() + SESSION_TTL
+        _write_json_private(SESSIONS_FILE, sessions)
+        login_failures.pop(ip, None)
+        log.info('Login OK for %s from %s', username, ip)
+        resp = web.json_response({'token': token})
+        resp.set_cookie(COOKIE_NAME, token, max_age=SESSION_TTL, httponly=True,
+                        secure=COOKIE_SECURE, samesite='Strict', path='/')
+        return resp
+    login_failures.setdefault(ip, []).append(time.time())
+    log.warning('Login failed for %r from %s', username, ip)
+    await asyncio.sleep(1)  # slow down guessing
+    return web.json_response({'error': 'Invalid credentials'}, status=401)
+
+
+async def handle_logout(request):
+    token = request_token(request)
+    if sessions.pop(token, None) is not None:
+        _write_json_private(SESSIONS_FILE, sessions)
+    resp = web.json_response({'ok': True})
+    resp.del_cookie(COOKIE_NAME, path='/')
+    return resp
+
+
+async def handle_config(request):
+    if not authorized(request):
+        return unauthorized()
+    keys = _read_json(APIKEYS_FILE, None)
+    if keys is None:
+        return web.json_response({'error': 'apikeys.json not found'}, status=500)
+    # The ElevenLabs key itself never leaves the server: the page calls /tts instead.
+    return web.json_response({
+        'tts_available':    bool(keys.get('elevenlabs')),
+        'elevenlabs_voice': keys.get('elevenlabs_voice', 'pNInz6obpgDQGcFmaJgB'),
+    })
+
+
+_VOICE_ID_RE = re.compile(r'^[A-Za-z0-9]{1,64}$')
+_MODEL_ID_RE = re.compile(r'^[a-z0-9_]{1,64}$')
+TTS_MAX_CHARS = 5000
+
+
+async def handle_tts(request):
+    """Proxy to ElevenLabs text-to-speech/with-timestamps; returns ElevenLabs' JSON unchanged."""
+    if not authorized(request):
+        return unauthorized()
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({'error': 'Invalid JSON'}, status=400)
+    key = (_read_json(APIKEYS_FILE, {}) or {}).get('elevenlabs', '')
+    if not key:
+        return web.json_response({'error': 'ElevenLabs key not configured'}, status=503)
+    voice_id = str(data.get('voice_id', ''))
+    text = str(data.get('text', ''))
+    model_id = str(data.get('model_id', 'eleven_turbo_v2'))
+    settings = data.get('voice_settings')
+    if not _VOICE_ID_RE.match(voice_id) or not _MODEL_ID_RE.match(model_id):
+        return web.json_response({'error': 'Bad voice_id or model_id'}, status=400)
+    if not text.strip() or len(text) > TTS_MAX_CHARS:
+        return web.json_response({'error': 'Bad text length'}, status=400)
+    body = {'text': text, 'model_id': model_id}
+    if isinstance(settings, dict):
+        body['voice_settings'] = {k: v for k, v in settings.items()
+                                  if k in ('stability', 'similarity_boost', 'style', 'use_speaker_boost', 'speed')}
+    try:
+        async with request.app['http'].post(
+                f'{ELEVENLABS_URL}/v1/text-to-speech/{voice_id}/with-timestamps',
+                json=body, headers={'xi-api-key': key},
+                timeout=aiohttp.ClientTimeout(total=60)) as r:
+            payload = await r.read()
+            if r.status != 200:
+                log.warning('ElevenLabs error %s: %s', r.status, payload[:300])
+            return web.Response(body=payload, status=r.status,
+                                content_type=r.content_type or 'application/json')
+    except Exception as e:
+        log.error('ElevenLabs request failed: %s', e)
+        return web.json_response({'error': 'TTS service unreachable'}, status=502)
+
+
+async def handle_upload(request):
+    if not authorized(request):
+        return unauthorized()
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({'error': 'Invalid JSON'}, status=400)
+    raw = data.get('data', '')
+    if not raw.startswith('data:image/'):
+        return web.json_response({'error': 'Not an image data URL'}, status=400)
+    try:
+        header, b64 = raw.split(',', 1)
+        img = base64.b64decode(b64 + '==')
+    except Exception:
+        return web.json_response({'error': 'Bad base64'}, status=400)
+    if len(img) > UPLOAD_MAX_BYTES:
+        return web.json_response({'error': 'Image too large'}, status=413)
+    fname = f"{uuid.uuid4().hex}.{'jpg' if 'jpeg' in header else 'png'}"
+    with open(os.path.join(UPLOAD_DIR, fname), 'wb') as f:
+        f.write(img)
+    prune_uploads()
+    log.info('Image uploaded: %s (%d bytes)', fname, len(img))
+    # Images stay private on the server; the page only needs a reference to put in the message.
+    return web.json_response({'url': f'upload://{fname}'})
+
+
+async def _tuya_call(fn, *args):
+    if tuya is None:
+        raise RuntimeError('Tuya module not available')
+    return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+
+async def handle_tuya_devices(request):
+    if not authorized(request):
+        return unauthorized()
+    try:
+        return web.json_response({'devices': await _tuya_call(tuya.list_devices)})
+    except Exception as e:
+        log.error('Tuya devices error: %s', e)
+        return web.json_response({'error': str(e)}, status=502)
+
+
+async def handle_tuya_status(request):
+    if not authorized(request):
+        return unauthorized()
+    try:
+        return web.json_response({'status': await _tuya_call(tuya.device_status, request.match_info['device_id'])})
+    except Exception as e:
+        log.error('Tuya status error: %s', e)
+        return web.json_response({'error': str(e)}, status=502)
+
+
+async def handle_tuya_control(request):
+    if not authorized(request):
+        return unauthorized()
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({'error': 'Invalid JSON'}, status=400)
+    device_id, commands = data.get('device_id', ''), data.get('commands', [])
+    if not device_id or not commands:
+        return web.json_response({'error': 'Missing device_id or commands'}, status=400)
+    try:
+        return web.json_response({'result': await _tuya_call(tuya.send_commands, device_id, commands)})
+    except Exception as e:
+        log.error('Tuya control error: %s', e)
+        return web.json_response({'error': str(e)}, status=502)
+
+
+async def handle_db_queries(request):
+    if not authorized(request):
+        return unauthorized()
+    try:
+        limit = min(int(request.query.get('limit', 100)), 1000)
+        offset = max(int(request.query.get('offset', 0)), 0)
+    except ValueError:
+        return web.json_response({'error': 'Bad limit/offset'}, status=400)
+
+    def _read():
+        con = sqlite3.connect(DB_FILE)
+        con.row_factory = sqlite3.Row
+        rows = con.execute('SELECT * FROM queries ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset)).fetchall()
+        total = con.execute('SELECT COUNT(*) FROM queries').fetchone()[0]
+        con.close()
+        return total, [dict(r) for r in rows]
+
+    try:
+        total, rows = await asyncio.get_running_loop().run_in_executor(None, _read)
+        return web.json_response({'total': total, 'rows': rows})
+    except Exception as e:
+        return web.json_response({'error': str(e)}, status=500)
+
+
+# ── WebSocket ─────────────────────────────────────────────────────────────────
+
+RESET_COMMANDS = {'/new', '/reset', 'new conversation'}
+
+
+async def _send(ws, obj):
+    if not ws.closed:
+        try:
+            await ws.send_str(json.dumps(obj))
+        except ConnectionResetError:
+            pass
+
+
+def _chat_final(text, devices_changed=False):
+    payload = {'state': 'final', 'sessionKey': 'default',
+               'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+    if devices_changed:
+        payload['jarvis'] = {'devicesChanged': True}  # page shows "Device updated" + refreshes panel
+    return {'type': 'event', 'event': 'chat', 'payload': payload}
+
+
+async def answer_chat(ws, req_id, message):
+    message = (message or '').strip()
+    if message.lower() in RESET_COMMANDS:
+        agent.reset()
+        chat_log('— new conversation —')
+        await _send(ws, _chat_final('New conversation started.'))
+        return
+
+    text, images = extract_images(message)
+    chat_log(f'YOU: {text}')
+
+    async def progress(desc, label):
+        await _send(ws, {'type': 'event', 'event': 'jarvis.status', 'payload': {'message': desc, 'label': label}})
+
+    res = await agent.ask(text, images, on_progress=progress)
+    if res['error']:
+        msg = friendly_error(res['error'])
+        chat_log(f'ERROR: {msg}')
+        await _send(ws, {'type': 'event', 'event': 'jarvis.error', 'payload': {'message': msg}})
+        return
+
+    reply = res['text'] or '(no reply)'
+    chat_log(f'JARVIS: {reply}')
+    usage = res['usage']
+    in_tok = (usage.get('input_tokens') or 0) + (usage.get('cache_read_input_tokens') or 0) \
+        + (usage.get('cache_creation_input_tokens') or 0)
+    await db_log_query(message, reply, in_tok or None, usage.get('output_tokens'), res['cost'])
+    await _send(ws, _chat_final(reply, res.get('devices_changed')))
+
+
+async def handle_ws(request):
+    if not authorized(request):
+        log.warning('WS rejected — bad session token')
+        return web.Response(status=401, text='Unauthorized')
+
+    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=8 * 1024 * 1024)
+    await ws.prepare(request)
+    log.info('WS opened from %s', client_ip(request))
+    connected = False
+    tasks = set()
+
+    await _send(ws, {'type': 'event', 'event': 'connect.challenge', 'payload': {'nonce': secrets.token_urlsafe(16)}})
+
+    async for msg in ws:
+        if msg.type != web.WSMsgType.TEXT:
+            continue
+        try:
+            obj = json.loads(msg.data)
+        except json.JSONDecodeError:
+            continue
+        method, req_id = obj.get('method'), obj.get('id')
+
+        if method == 'connect':
+            connected = True
+            await _send(ws, {'type': 'res', 'id': req_id, 'ok': True,
+                             'payload': {'type': 'hello-ok', 'protocol': 3, 'server': 'jarvis-claude'}})
+        elif method == 'chat.send':
+            if not connected:
+                await _send(ws, {'type': 'res', 'id': req_id, 'ok': False, 'error': 'Not connected'})
+                continue
+            await _send(ws, {'type': 'res', 'id': req_id, 'ok': True, 'payload': {'status': 'accepted'}})
+            t = asyncio.create_task(answer_chat(ws, req_id, obj.get('params', {}).get('message', '')))
+            tasks.add(t)
+            t.add_done_callback(tasks.discard)
+        elif obj.get('type') == 'req':
+            await _send(ws, {'type': 'res', 'id': req_id, 'ok': False, 'error': f'Unsupported method: {method}'})
+
+    log.info('WS closed (%d replies still running — they will be logged)', len(tasks))
+    return ws
+
+
+# ── App ───────────────────────────────────────────────────────────────────────
+
+def make_app():
+    _db_init()
+    prune_uploads()
+    app = web.Application(client_max_size=4 * 1024 * 1024)
+
+    async def http_client(app):
+        app['http'] = aiohttp.ClientSession()
+        yield
+        await app['http'].close()
+    app.cleanup_ctx.append(http_client)
+    app.router.add_get('/health', handle_health)
+    app.router.add_get('/page', handle_page)
+    app.router.add_post('/login', handle_login)
+    app.router.add_post('/logout', handle_logout)
+    app.router.add_get('/config', handle_config)
+    app.router.add_post('/tts', handle_tts)
+    app.router.add_post('/upload-image', handle_upload)
+    app.router.add_get('/ws', handle_ws)
+    app.router.add_get('/tuya/devices', handle_tuya_devices)
+    app.router.add_get('/tuya/status/{device_id}', handle_tuya_status)
+    app.router.add_post('/tuya/control', handle_tuya_control)
+    app.router.add_get('/db/queries', handle_db_queries)
+    return app
+
+
+if __name__ == '__main__':
+    log.info('JARVIS bridge on %s:%d — agent dir %s, data dir %s', HOST, PORT, AGENT_DIR, DATA_DIR)
+    if agent.session_id:
+        log.info('Resuming Claude conversation %s', agent.session_id)
+    web.run_app(make_app(), host=HOST, port=PORT, access_log=None)
