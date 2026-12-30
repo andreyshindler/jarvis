@@ -24,7 +24,7 @@ in_c() { docker exec -it "$C" "$@"; }
 
 prepare_dirs() {
   # Create bind-mount dirs as the current user so the container (same uid) can write them.
-  mkdir -p data/uploads data/logs memory
+  mkdir -p data/uploads data/logs memory/journal brain brain-inbox
   chmod 700 data
   [ -f data/apikeys.json ] && chmod 600 data/apikeys.json || true
   if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; echo "Created .env from .env.example"; fi
@@ -154,6 +154,59 @@ os.replace(tmp, path)
 call('sendMessage', chat_id=chat['id'], text='JARVIS is connected. Write to me or send a voice message; reminders will arrive here too.')
 print(f'Saved (chat with {chat.get("first_name") or chat.get("title") or chat["id"]}). A test message was sent.')
 PY
+    ;;
+  brain)
+    # Read-only access to the Second Brain wiki: brain [/path/to/second-brain | off | write on|off | share [user]]
+    prepare_dirs
+    me=$(whoami)
+    target="${2:-/home/brain/second-brain}"
+    if [ "$target" = write ]; then
+      case "${3:-}" in
+        on)  v=1; msg="Jarvis may now hand items to the Second Brain (brain-inbox/); the wiki itself stays read-only." ;;
+        off) v=0; msg="Jarvis can only read the Second Brain again." ;;
+        *)   echo "Usage: $0 brain write on|off  (now: $(grep -q '^JARVIS_BRAIN_WRITE=1' .env && echo on || echo off))"; exit 1 ;;
+      esac
+      sed -i '/^JARVIS_BRAIN_WRITE=/d' .env
+      echo "JARVIS_BRAIN_WRITE=$v" >> .env
+      dc up -d
+      echo "$msg Send /new to Jarvis so he picks it up."
+      exit 0
+    fi
+    if [ "$target" = share ]; then
+      u="${3:-brain}"
+      echo "Let user '$u' (the Second Brain) READ Jarvis's journal and inbox (run once, needs sudo):"
+      echo "  sudo setfacl -m u:$u:x $HOME $PWD $PWD/memory"
+      echo "  sudo setfacl -R -m u:$u:rX $PWD/memory/journal $PWD/brain-inbox"
+      echo "  sudo setfacl -R -d -m u:$u:rX $PWD/memory/journal $PWD/brain-inbox"
+      echo "Then in the Second Brain: echo $PWD > ~/.config/second-brain/jarvis_dir (as $u)"
+      exit 0
+    fi
+    if [ "$target" = off ]; then
+      sed -i '/^JARVIS_BRAIN_WIKI=/d' .env
+      dc up -d
+      echo "Second Brain disconnected."
+      exit 0
+    fi
+    wiki="${target%/}"
+    [ -f "$wiki/index.md" ] 2>/dev/null || wiki="$wiki/wiki"
+    if [ ! -r "$wiki/index.md" ] || [ -n "$(find "$wiki" ! -readable -print -quit 2>/dev/null)" ]; then
+      echo "Can't read all of $wiki as $me."
+      echo "Give $me read-only access once (needs sudo; 'sudo apt-get install -y acl' if setfacl is missing):"
+      parents=""; d=$(dirname "$wiki")
+      while [ "$d" != "/" ] && [ "$d" != "/home" ]; do parents="$d $parents"; d=$(dirname "$d"); done
+      echo "  sudo setfacl -m u:$me:x $parents"
+      echo "  sudo setfacl -R -m u:$me:rX $wiki"
+      echo "  sudo setfacl -R -d -m u:$me:rX $wiki"
+      echo "Then run this again."
+      exit 1
+    fi
+    sed -i '/^JARVIS_BRAIN_WIKI=/d' .env
+    echo "JARVIS_BRAIN_WIKI=$wiki" >> .env
+    dc up -d
+    sleep 3
+    echo "Connected read-only: $wiki"
+    docker exec "$C" python3 /agent/tools/brain.py list | head -1
+    docker exec "$C" sh -c 'touch /agent/brain/.write-test 2>/dev/null && rm -f /agent/brain/.write-test && echo "!! WARNING: the wiki is writable from Jarvis" || echo "Jarvis cannot write there (read-only mount)."'
     ;;
   backup)
     KEYFILE="${JARVIS_BACKUP_KEYFILE:-$HOME/.config/jarvis/backup.key}"

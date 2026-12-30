@@ -13,4 +13,6 @@ build/
 # Runtime state on the VPS (secrets, sessions, DB, uploads, Jarvis's notes)
 data/
 memory/
+brain/
+brain-inbox/
 __pycache__/

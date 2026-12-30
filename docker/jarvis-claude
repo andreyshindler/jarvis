@@ -8,9 +8,14 @@ cd /agent
 
 mapfile -d '' POLICY < <(python3 - <<'EOF'
 import json, sys
+import os
 p = json.load(open('/agent/permissions.json'))
-args = ['--append-system-prompt-file', '/agent/JARVIS.md']
-if p.get('allow'): args += ['--allowedTools', *p['allow']]
+# The bridge's prompt (JARVIS.md + notes + Second Brain overview) if it has built one.
+prompt = '/data/system-prompt.md' if os.path.exists('/data/system-prompt.md') else '/agent/JARVIS.md'
+args = ['--append-system-prompt-file', prompt]
+allow = list(p.get('allow') or [])
+if os.environ.get('JARVIS_BRAIN_WRITE') == '1': allow.append('Write(brain-inbox/**)')
+if allow: args += ['--allowedTools', *allow]
 if p.get('deny'):  args += ['--disallowedTools', *p['deny']]
 sys.stdout.write('\0'.join(args) + '\0')
 EOF
