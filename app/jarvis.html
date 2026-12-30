@@ -117,7 +117,9 @@
     }
     #dot.connecting { background: var(--warn); animation: blink 1s infinite; }
     #dot.connected  { background: var(--ok); }
-    #st { font-size: .65rem; color: var(--text-dim); flex: 1; letter-spacing: .08em; }
+    #st { font-size: .65rem; color: var(--text-dim); flex: 1; letter-spacing: .08em;
+          min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    #topbar > .tbtn, #brand, #dot { flex-shrink: 0; }
     .tbtn {
       background: none; border: 1px solid var(--border);
       color: var(--text-dim); cursor: pointer;
@@ -475,7 +477,9 @@
 
       /* Topbar: hide debug, bigger tap targets */
       #bdbg { display: none; }
-      .tbtn { padding: 5px 11px; }
+      .tbtn { padding: 5px 9px; }
+      #topbar { gap: 8px; padding-left: 10px; padding-right: 10px; }
+      #brand { letter-spacing: .15em; }
 
       /* Chat panel: full width, no bottom margin, flat bottom edge */
       #chat-panel {
@@ -771,6 +775,10 @@ async function resumeAudioCtx() {
   return ctx;
 }
 
+// iOS can leave the AudioContext "interrupted" (camera or microphone in use, a call, another
+// app's audio); then resume() and playback never finish. Never wait on audio for long.
+const withTimeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r('timeout'), ms))]);
+
 // iOS unlock: everything MUST be synchronous within the gesture call stack.
 // Playing a silent buffer synchronously is the only reliable way to warm iOS Safari.
 function unlockAudioCtx() {
@@ -845,7 +853,14 @@ function vizFrame() {
 // Mic audio capture for visualization
 let micAudioCtx = null, micStream = null, micVizGen = 0;
 
+// iPhone/iPad: speech recognition already uses the microphone. A second capture (only for the
+// circle's animation) can mean one more permission prompt, and its own AudioContext can leave
+// the speech AudioContext interrupted, so replies can't be spoken. Skip it there.
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+               (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 async function startMicViz() {
+  if (IS_IOS) return;
   const gen = ++micVizGen;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -1413,9 +1428,10 @@ async function playTts(data, chunkText, bodyEl) {
   // Use shared AudioContext — avoids iOS autoplay block on HTMLAudioElement
   const ctx = getAudioCtx();
   // decodeAudioData: use callback form for iOS Safari < 14.5 compatibility
-  const audioBuffer = await new Promise((resolve, reject) =>
+  const audioBuffer = await withTimeout(new Promise((resolve, reject) =>
     ctx.decodeAudioData(buf.buffer, resolve, reject)
-  );
+  ), 5000);
+  if (audioBuffer === 'timeout') return false;
 
   // No character timings (e.g. Azure): spread the words over the audio by their length.
   if (!words.length) {
@@ -1446,18 +1462,32 @@ async function playTts(data, chunkText, bodyEl) {
     if (revealed < words.length) requestAnimationFrame(tick);
   }
 
+  // Resume right before start — iOS may re-suspend between user gesture and here
+  await withTimeout(resumeAudioCtx().catch(() => {}), 1500);
+  if (ctx.state !== 'running') {
+    // Stuck: show the text instead. An interrupted context is replaced (unlocked on the next tap).
+    if (ctx.state === 'interrupted' || ctx.state === 'closed') { audioCtx = null; ctx.close?.().catch(() => {}); }
+    dbg('i', 'TTS: audio not available (' + ctx.state + ')');
+    return false;
+  }
+
   setCircle('speaking', 'SPEAKING');
   startViz(analyser, 'speaking');
 
-  // Resume right before start — iOS may re-suspend between user gesture and here
-  await resumeAudioCtx();
-
   await new Promise(res => {
-    src.onended = () => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      try { src.stop(); } catch (_) {}
       while (revealed < words.length) appendWords(bodyEl, words[revealed++].word);
       stopViz();
       res();
     };
+    // If the audio stalls (the context stops mid-chunk), don't wait forever for onended.
+    const guard = setTimeout(finish, (audioBuffer.duration + 3) * 1000);
+    src.onended = finish;
     startAt = ctx.currentTime;
     src.start();
     requestAnimationFrame(tick);
