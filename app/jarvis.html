@@ -13,24 +13,37 @@
   <link rel="apple-touch-icon" href="/jarvis-api/icons/icon-180.png">
   <title>J.A.R.V.I.S</title>
   <style>
+    /* Heebo (Hebrew + Latin) and Orbitron (the JARVIS name), served by the bridge (SIL OFL) */
+    @font-face { font-family: 'Heebo'; font-weight: 100 900; font-display: swap;
+      src: url(/jarvis-api/fonts/heebo-hebrew.woff2) format('woff2');
+      unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+    @font-face { font-family: 'Heebo'; font-weight: 100 900; font-display: swap;
+      src: url(/jarvis-api/fonts/heebo-latin.woff2) format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+    @font-face { font-family: 'Orbitron'; font-weight: 400 900; font-display: swap;
+      src: url(/jarvis-api/fonts/orbitron-latin.woff2) format('woff2'); }
     :root {
-      --bg:       #050810;
-      --surface:  #060c15;
-      --border:   #0d2035;
-      --accent:   #00b4ff;
-      --accent2:  #00ffaa;
-      --text:     #8dc7e8;
-      --text-dim: #2e5a7a;
-      --text-hi:  #cce8f8;
-      --err:      #ff4c4c;
-      --ok:       #00ffaa;
+      --bg:       #050a12;
+      --surface:  #0a1422;
+      --surface2: #0d1b2e;
+      --border:   #14304d;
+      --accent:   #2ab6ff;
+      --accent2:  #3dffc0;
+      --text:     #bcd9ec;
+      --text-dim: #6f93ad;
+      --text-hi:  #e3f2fc;
+      --err:      #ff5c5c;
+      --ok:       #3dffc0;
       --warn:     #f0a030;
-      --font:     'Courier New', 'Arial Hebrew', Arial, Consolas, monospace;
+      --font:     'Heebo', 'Arial Hebrew', Arial, sans-serif;
+      --mono:     'Courier New', Consolas, monospace;
+      --brand:    'Orbitron', 'Heebo', Arial, sans-serif;
+      --top-h:    56px;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: var(--font);
-      background: var(--bg);
+      background: radial-gradient(120% 50% at 50% 0%, #0b2340 0%, var(--bg) 60%) var(--bg);
       color: var(--text);
       height: 100dvh;
       display: flex;
@@ -49,14 +62,15 @@
     #login-box {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 16px;
+      border-radius: 20px;
       padding: 40px 36px;
       width: 340px;
       max-width: 94vw;
     }
     #login-box h1 {
+      font-family: var(--brand);
       font-size: 1.3rem;
-      letter-spacing: .4em;
+      letter-spacing: .3em;
       color: var(--accent);
       text-align: center;
       margin-bottom: 4px;
@@ -87,7 +101,7 @@
       border: 1px solid var(--accent);
       color: var(--accent); padding: 11px;
       font-family: var(--font); font-size: .88rem;
-      letter-spacing: .2em; cursor: pointer;
+      letter-spacing: .2em; cursor: pointer; border-radius: 12px;
       margin-top: 12px; transition: background .15s, color .15s;
       touch-action: manipulation;
     }
@@ -101,170 +115,204 @@
     /* ── Top bar ─────────────────────────────────────────────────────────────── */
     #topbar {
       display: flex; align-items: center;
-      gap: 12px; padding: 0 14px;
-      height: 34px;
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
+      gap: 10px; padding: 0 14px;
+      height: var(--top-h);
       flex-shrink: 0;
     }
     #brand {
-      color: var(--accent); font-size: .8rem;
-      letter-spacing: .3em; font-weight: 700;
+      display: flex; align-items: center; gap: 10px;
+      font-family: var(--brand); font-weight: 700;
+      color: #e8f6ff; font-size: 15px; letter-spacing: .22em;
+    }
+    #brand::before {   /* small arc reactor */
+      content: ''; width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+      border: 2px solid var(--accent);
+      background: radial-gradient(circle, var(--accent) 0 3.5px, transparent 4.5px);
+      box-shadow: 0 0 12px #2ab6ff88, inset 0 0 8px #2ab6ff66;
     }
     #dot {
-      width: 6px; height: 6px; border-radius: 50%;
+      width: 7px; height: 7px; border-radius: 50%;
       background: var(--err); flex-shrink: 0;
     }
     #dot.connecting { background: var(--warn); animation: blink 1s infinite; }
-    #dot.connected  { background: var(--ok); }
-    #st { font-size: .65rem; color: var(--text-dim); flex: 1; letter-spacing: .08em;
+    #dot.connected  { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    #st { font-size: 12px; color: var(--text-dim); flex: 1; letter-spacing: .04em; text-transform: lowercase;
           min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    #dot.connected + #st { color: var(--accent2); }
     #topbar > .tbtn, #brand, #dot { flex-shrink: 0; }
     .tbtn {
-      background: none; border: 1px solid var(--border);
-      color: var(--text-dim); cursor: pointer;
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text-dim); cursor: pointer; border-radius: 8px;
       padding: 3px 9px; font-family: var(--font);
-      font-size: .65rem; letter-spacing: .1em;
+      font-size: 12px; letter-spacing: .06em;
       transition: border-color .15s, color .15s;
       touch-action: manipulation;
     }
+    #topbar .tbtn { width: 38px; height: 38px; padding: 0; border-radius: 12px; display: inline-grid; place-items: center; }
+    .tbtn svg { width: 19px; height: 19px; display: block; }
     .tbtn:hover  { border-color: var(--accent); color: var(--accent); }
     .tbtn.active { border-color: var(--accent); color: var(--accent); }
     .tbtn.muted  { border-color: var(--err); color: var(--err); }
     .tbtn.hold   { border-color: var(--accent2); color: var(--accent2); }
 
-    /* ── Avatar panel ───────────────────────────────────────────────────────── */
+    /* ── Avatar panel: compact reactor + greeting + state ─────────────────────── */
     #avatar-panel {
-      display: flex; align-items: center; justify-content: center;
-      padding: 18px 0 14px;
+      display: flex; align-items: center; gap: 16px;
+      margin: 2px auto 8px; padding: 12px 16px;
+      width: calc(100% - 28px); max-width: 732px;
+      border-radius: 18px; border: 1px solid var(--border);
+      background: linear-gradient(135deg, #0c1d33, #081321);
       flex-shrink: 0;
     }
-    #circle-wrap {
-      position: relative;
-      width: 280px; height: 280px;
-    }
+    #circle-wrap { position: relative; width: 60px; height: 60px; flex-shrink: 0; }
     #viz {
-      position: absolute;
-      top: -20px; left: -20px;
-      width: 320px; height: 320px;
-      pointer-events: none;
+      position: absolute; top: -18px; left: -18px;
+      width: 96px; height: 96px; pointer-events: none;
     }
     #circle {
-      position: absolute;
-      top: 20px; left: 20px;
-      width: 240px; height: 240px;
-      border-radius: 50%;
-      display: flex; flex-direction: column;
-      align-items: center; justify-content: center;
-      background: radial-gradient(circle at 50% 40%, #071828 0%, #030608 70%);
-      border: 1.5px solid var(--accent);
-      box-shadow: 0 0 24px rgba(0,180,255,.2), 0 0 60px rgba(0,180,255,.07),
-                  inset 0 0 30px rgba(0,180,255,.06);
+      position: absolute; inset: 0; border-radius: 50%;
+      display: grid; place-items: center;
+      background: radial-gradient(circle at 50% 40%, #0a2238 0%, #040810 70%);
+      border: 2px solid var(--accent);
+      box-shadow: 0 0 18px rgba(42,182,255,.4), inset 0 0 14px rgba(42,182,255,.3);
       transition: border-color .4s, box-shadow .4s;
     }
-    #circle.recording {
-      border-color: var(--accent2);
-      box-shadow: 0 0 28px rgba(0,255,170,.3), 0 0 70px rgba(0,255,170,.1),
-                  inset 0 0 30px rgba(0,255,170,.08);
+    #circle::after {
+      content: ''; width: 24px; height: 24px; border-radius: 50%;
+      border: 2px solid #7fd6ff; box-shadow: 0 0 10px #7fd6ff;
+      transition: border-color .4s, box-shadow .4s, background .4s;
     }
-    #circle.speaking {
-      border-color: var(--accent);
-      box-shadow: 0 0 40px rgba(0,180,255,.4), 0 0 80px rgba(0,180,255,.15),
-                  inset 0 0 40px rgba(0,180,255,.1);
-    }
-    #circle-name {
-      font-size: 1rem; letter-spacing: .5em;
-      color: #fff; font-weight: 700;
-      text-shadow: 0 0 12px rgba(0,180,255,.7);
-    }
-    #circle-sub {
-      font-size: .55rem; letter-spacing: .25em;
-      color: var(--accent); margin-top: 6px;
-      transition: color .3s;
-    }
-    #circle.recording #circle-sub { color: var(--accent2); }
-    #circle.speaking  #circle-sub { color: var(--accent); }
+    #circle.recording { border-color: var(--accent2); box-shadow: 0 0 22px rgba(61,255,192,.45), inset 0 0 14px rgba(61,255,192,.3); }
+    #circle.recording::after { border-color: var(--accent2); box-shadow: 0 0 12px var(--accent2); }
+    #circle.speaking { box-shadow: 0 0 30px rgba(42,182,255,.7), inset 0 0 18px rgba(42,182,255,.45); }
+    #circle.speaking::after { background: radial-gradient(circle, #e6f8ff 0%, #5fd0ff 55%, transparent 70%); animation: pulse 1s infinite; }
+    #circle-name { display: none; }
+    #hero-text { flex: 1; min-width: 0; }
+    #hero-title { font-size: 16px; font-weight: 500; color: var(--text-hi); }
+    #circle-sub { font-size: 13px; color: var(--text-dim); margin-top: 2px; transition: color .3s; }
+    #avatar-panel[data-state=recording] #circle-sub { color: var(--accent2); }
+    #avatar-panel[data-state=speaking]  #circle-sub { color: var(--accent); }
 
     /* ── Chat panel ─────────────────────────────────────────────────────────── */
     #chat-panel {
       flex: 1; display: flex; flex-direction: column;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      margin: 0 auto 14px;
-      width: 100%;
-      max-width: 660px;
-      background: var(--surface);
+      overflow: hidden; width: 100%; max-width: 760px; margin: 0 auto;
     }
     #scroll {
       flex: 1; overflow-y: auto;
-      padding: 12px 16px;
+      padding: 8px 14px 12px;
       display: flex; flex-direction: column; gap: 10px;
       scrollbar-width: thin; scrollbar-color: var(--border) transparent;
     }
-    .msg { font-size: .8rem; line-height: 1.6; }
-    .msg-hdr { margin-bottom: 2px; }
-    .ts { color: var(--text-dim); font-size: .7rem; margin-right: 8px; }
-    .who-user { color: #4a9eff; letter-spacing: .05em; }
-    .who-ai   { color: var(--accent); letter-spacing: .05em; }
-    .who-tag  { color: var(--warn); letter-spacing: .05em; margin-left: 8px; font-size: .9em; }
+    .msg {
+      max-width: 84%; padding: 9px 13px 6px; border-radius: 18px;
+      font-size: 15.5px; line-height: 1.5;
+    }
+    .msg.user {
+      align-self: flex-end; color: #fff; border-bottom-right-radius: 6px;
+      background: linear-gradient(135deg, #1679c4, #0f5a99);
+    }
+    .msg.ai {
+      align-self: flex-start; border-bottom-left-radius: 6px;
+      background: var(--surface2); border: 1px solid var(--border);
+    }
+    .msg-hdr { margin-bottom: 4px; }
+    .msg-hdr:empty { display: none; }
+    .who-tag {
+      display: inline-block; font-size: 11.5px; padding: 2px 9px; border-radius: 20px;
+      background: rgba(61,255,192,.1); color: var(--accent2);
+    }
     .msg-body {
       color: var(--text-hi); white-space: pre-wrap;
-      word-break: break-word; padding-left: 2px;
-      unicode-bidi: plaintext;
+      word-break: break-word; unicode-bidi: plaintext;
     }
-    /* RTL (Hebrew) message bubbles */
-    .msg-body:dir(rtl) {
-      text-align: right; letter-spacing: 0; padding-left: 0; padding-right: 2px;
-    }
-    #inp:dir(rtl) { letter-spacing: 0; text-align: right; }
+    .msg.user .msg-body { color: #fff; }
+    .msg-body:empty::before { content: '\200b'; }
+    .msg-body:dir(rtl) { text-align: right; }
+    .msg-img { display: block; max-width: 150px; max-height: 190px; border-radius: 12px; margin-top: 6px; }
+    .msg-meta { font-size: 10.5px; color: var(--text-dim); margin-top: 3px; text-align: end; }
+    .msg.user .msg-meta { color: rgba(220,238,255,.7); }
+    #inp:dir(rtl) { text-align: right; }
     .sys-msg {
-      align-self: center; font-size: .65rem;
-      color: var(--text-dim); letter-spacing: .08em;
-      padding: 2px 0;
+      align-self: center; font-size: 11.5px; color: var(--text-dim);
+      background: #0a1726; border: 1px solid var(--border);
+      padding: 3px 12px; border-radius: 20px; letter-spacing: .03em;
     }
-    .typing-wrap { display: flex; gap: 5px; align-items: center; padding: 4px 2px; }
+    .typing-wrap { display: flex; gap: 5px; align-items: center; padding: 4px 2px 6px; }
     .tdot {
-      width: 5px; height: 5px; border-radius: 50%;
+      width: 6px; height: 6px; border-radius: 50%;
       background: var(--accent); animation: bounce 1.2s infinite;
     }
     .tdot:nth-child(2) { animation-delay: .2s; }
     .tdot:nth-child(3) { animation-delay: .4s; }
-    .typing-label { margin-left: 8px; font-size: .72rem; color: var(--text-dim); letter-spacing: .04em; }
+    .typing-label { margin-left: 8px; font-size: 12.5px; color: var(--text-dim); }
 
-    /* ── Input area ─────────────────────────────────────────────────────────── */
+    /* ── Quick actions + input bar ───────────────────────────────────────────── */
+    #chips {
+      display: flex; gap: 8px; padding: 6px 14px 2px;
+      overflow-x: auto; scrollbar-width: none; flex-shrink: 0;
+    }
+    #chips::-webkit-scrollbar { display: none; }
+    .chip {
+      white-space: nowrap; font: 13.5px var(--font); color: #a9cbe2;
+      padding: 7px 13px; border-radius: 20px; cursor: pointer;
+      background: var(--surface); border: 1px solid var(--border);
+      touch-action: manipulation; transition: border-color .15s, color .15s;
+    }
+    .chip:hover { border-color: var(--accent); color: var(--accent); }
+    .chip:disabled { opacity: .4; cursor: not-allowed; }
     #inp-area {
-      padding: 8px 12px;
-      border-top: 1px solid var(--border);
-      display: flex; gap: 6px; align-items: flex-end;
-      flex-shrink: 0;
+      display: flex; gap: 8px; align-items: flex-end;
+      padding: 8px 14px 12px; flex-shrink: 0;
     }
+    #inp-field {
+      flex: 1; min-width: 0; min-height: 48px;
+      display: flex; align-items: center; gap: 6px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 24px; padding: 4px 8px 4px 16px;
+      transition: border-color .15s;
+    }
+    #inp-area[dir=rtl] #inp-field { padding: 4px 16px 4px 8px; }
+    #inp-field:focus-within { border-color: var(--accent); }
     #inp {
-      flex: 1; background: transparent;
-      border: none; border-bottom: 1px solid var(--border);
-      color: var(--text-hi); padding: 6px 4px;
-      font-family: var(--font); font-size: .8rem;
-      resize: none; outline: none;
-      min-height: 30px; max-height: 110px;
-      transition: border-color .15s; letter-spacing: .04em;
+      flex: 1; min-width: 0; background: transparent; border: none; outline: none;
+      color: var(--text-hi); padding: 9px 0; font: 16px/1.4 var(--font);
+      resize: none; max-height: 120px;
     }
-    #inp::placeholder { color: var(--text-dim); letter-spacing: .1em; }
-    #inp:focus { border-color: var(--accent); }
-    #inp:disabled { opacity: .3; cursor: not-allowed; }
-    .ibtn {
-      background: none; border: 1px solid var(--border);
-      color: var(--text-dim); cursor: pointer;
-      padding: 5px 10px; font-family: var(--font);
-      font-size: .72rem; letter-spacing: .1em;
-      align-self: flex-end;
-      transition: border-color .15s, color .15s;
+    #inp::placeholder { color: var(--text-dim); }
+    #inp:disabled { opacity: .4; cursor: not-allowed; }
+    .pill {
+      background: none; border: 1px solid var(--border); color: var(--text-dim);
+      font: 11px var(--font); letter-spacing: .06em; padding: 3px 7px; border-radius: 9px;
+      cursor: pointer; flex-shrink: 0; touch-action: manipulation; align-self: center;
     }
-    .ibtn:hover { border-color: var(--accent); color: var(--accent); }
-    .ibtn:disabled { opacity: .3; cursor: not-allowed; }
-    #mic.recording { border-color: var(--accent2); color: var(--accent2); animation: pulse 1s infinite; }
+    .pill:hover { border-color: var(--accent); color: var(--accent); }
     #mic-mode.hold { border-color: var(--accent2); color: var(--accent2); }
-    #send { border-color: var(--accent); color: var(--accent); }
-    #send:hover { background: var(--accent); color: #000; }
+    .rbtn {
+      width: 48px; height: 48px; border-radius: 50%; flex-shrink: 0;
+      display: grid; place-items: center; cursor: pointer;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text-dim);
+      touch-action: manipulation; transition: border-color .15s, color .15s, box-shadow .2s;
+    }
+    .rbtn svg { width: 21px; height: 21px; display: block; }
+    .rbtn:hover { border-color: var(--accent); color: var(--accent); }
+    .rbtn:disabled { opacity: .35; cursor: not-allowed; }
+    .rbtn.primary {
+      width: 56px; height: 56px; border: none; color: #fff;
+      background: radial-gradient(circle at 35% 30%, #47c4ff, #0a7fd1);
+      box-shadow: 0 0 0 5px rgba(42,182,255,.13), 0 0 22px rgba(42,182,255,.5);
+    }
+    .rbtn.primary svg { width: 25px; height: 25px; }
+    .rbtn.primary:hover { color: #fff; }
+    #mic.recording {
+      background: radial-gradient(circle at 35% 30%, #7dffd8, #0bb886);
+      box-shadow: 0 0 0 6px rgba(61,255,192,.2), 0 0 26px rgba(61,255,192,.6);
+      animation: pulse 1.2s infinite;
+    }
+    #cam-btn.cam-on { border-color: var(--accent2); color: var(--accent2); }
+    #stop { border-color: var(--err); color: var(--err); }
+    #inp-area.has-text:not(.rec) #mic { display: none; }
+    #inp-area:not(.has-text) #send, #inp-area.rec #send { display: none; }
 
     /* ── Camera pip ─────────────────────────────────────────────────────────── */
     #cam-pip {
@@ -309,15 +357,14 @@
     }
     #cam-pip.snap #cam-snap-indicator { display: block; animation: camflash .25s ease-out forwards; border-radius: 0; }
     @keyframes camflash { 0%{opacity:1} 100%{opacity:0} }
-    #ibtn.cam-on { border-color: var(--accent2); color: var(--accent2); }
 
     /* ── Debug panel ─────────────────────────────────────────────────────────── */
     #dbg {
-      position: fixed; right: 0; top: 34px; bottom: 0;
+      position: fixed; right: 0; top: calc(var(--top-h) + env(safe-area-inset-top)); bottom: 0;
       width: 320px; background: var(--surface);
       border-left: 1px solid var(--border);
       display: none; flex-direction: column;
-      font-size: .65rem; z-index: 50;
+      font-size: .65rem; z-index: 50; font-family: var(--mono);
     }
     #dbg.open { display: flex; }
     #dbg-hdr {
@@ -372,7 +419,7 @@
 
     /* ── Smart home panel ───────────────────────────────────────────────────── */
     #sh-panel {
-      position: fixed; left: 0; top: 34px; bottom: 0;
+      position: fixed; left: 0; top: calc(var(--top-h) + env(safe-area-inset-top)); bottom: 0;
       width: 280px; background: var(--surface);
       border-right: 1px solid var(--border);
       display: none; flex-direction: column;
@@ -406,17 +453,16 @@
     .sh-toggle:hover { border-color: var(--accent); color: var(--accent); }
     .sh-toggle:disabled { opacity: .4; cursor: not-allowed; }
     #sh-toast {
-      position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+      position: fixed; bottom: 150px; left: 50%; transform: translateX(-50%);
       background: var(--surface); border: 1px solid var(--accent2);
       color: var(--accent2); font-size: .65rem; letter-spacing: .1em;
-      padding: 6px 16px; border-radius: 4px; white-space: nowrap;
+      padding: 6px 16px; border-radius: 20px; white-space: nowrap;
       opacity: 0; pointer-events: none; z-index: 200;
       transition: opacity .2s;
     }
     #sh-toast.show { opacity: 1; }
     @media (max-width: 640px) {
       #sh-panel { width: 85vw; }
-      #bsh { display: none; }
     }
 
     /* ── Settings overlay ────────────────────────────────────────────────────── */
@@ -431,7 +477,7 @@
       border: 1px solid var(--border);
       width: 420px; max-width: 96vw;
       max-height: 90vh; overflow-y: auto;
-      padding: 28px;
+      padding: 28px; border-radius: 18px;
     }
     #modal h2 {
       font-size: .8rem; color: var(--accent);
@@ -467,50 +513,23 @@
 
     /* ── Mobile ──────────────────────────────────────────────────────────────── */
     @media (max-width: 640px) {
-      /* Avatar: scale down */
-      #circle-wrap { width: 170px; height: 170px; }
-      #viz { top: -12px; left: -12px; width: 194px; height: 194px; }
-      #circle { top: 12px; left: 12px; width: 146px; height: 146px; }
-      #circle-name { font-size: .78rem; letter-spacing: .25em; }
-      #circle-sub  { font-size: .48rem; letter-spacing: .12em; }
-      #avatar-panel { padding: 10px 0 6px; }
-
-      /* Topbar: hide debug, bigger tap targets */
-      #bdbg { display: none; }
-      .tbtn { padding: 5px 9px; }
-      #topbar { gap: 8px; padding-left: 10px; padding-right: 10px; }
-      #brand { letter-spacing: .15em; }
-
-      /* Chat panel: full width, no bottom margin, flat bottom edge */
-      #chat-panel {
-        margin: 0 0 0;
-        border-radius: 12px 12px 0 0;
-        border-bottom: none;
-        border-left: none;
-        border-right: none;
-        max-width: 100%;
-      }
-
-      /* Input area: textarea full width on its own row, buttons below */
-      #inp-area {
-        flex-wrap: wrap;
-        gap: 5px;
-        padding: 7px 8px;
-        padding-bottom: max(7px, env(safe-area-inset-bottom));
-      }
-      #inp { order: -1; flex-basis: 100%; margin-bottom: 0; }
-      .ibtn { flex: 1; padding: 10px 4px; min-height: 36px; touch-action: manipulation; }
-      #send { touch-action: manipulation; }
-
+      #topbar #bdbg { display: none; }
+      #topbar { gap: 8px; padding-left: 12px; padding-right: 12px; }
+      #topbar .tbtn { width: 36px; height: 36px; }
+      #brand { letter-spacing: .16em; }
+      #avatar-panel { padding: 10px 14px; gap: 14px; }
+      .msg { max-width: 88%; }
+      #inp-area { padding: 6px 10px 10px; gap: 7px; }
       /* Camera pip: smaller */
       #cam-pip { width: 180px; }
       #cam-pip-video-wrap { height: 110px; }
-
-      /* Login */
       #login-box { padding: 28px 20px; }
-
-      /* Settings modal */
       #modal { padding: 20px 14px; }
+    }
+    @media (max-width: 360px) {
+      #topbar { gap: 6px; padding-left: 8px; padding-right: 8px; }
+      #topbar .tbtn { width: 33px; height: 33px; }
+      #brand { font-size: 13px; letter-spacing: .1em; gap: 7px; }
     }
 
     /* iPhone notch / status bar / home-indicator safe area. The page is drawn under the status
@@ -525,7 +544,7 @@
 <div id="login-screen">
   <div id="login-box">
     <h1>J.A.R.V.I.S</h1>
-    <div class="sub">OPENCLAW INTERFACE v3</div>
+    <div class="sub">PERSONAL ASSISTANT</div>
     <div class="lf">
       <label>Username</label>
       <input id="l-user" type="text" autocomplete="username" placeholder="username">
@@ -541,14 +560,14 @@
 
 <!-- ── Top bar ───────────────────────────────────────────────────────────────── -->
 <div id="topbar">
-  <span id="brand">J.A.R.V.I.S</span>
+  <span id="brand">JARVIS</span>
   <span id="dot"></span>
   <span id="st">CONNECTING</span>
-  <button class="tbtn" id="bmute">MUTE</button>
-  <button class="tbtn" id="bsh">&#8962;</button>
-  <button class="tbtn" id="bdbg">DBG</button>
-  <button class="tbtn" id="bdb">DB</button>
-  <button class="tbtn" id="bset">CFG</button>
+  <button class="tbtn" id="bmute" title="Mute / unmute"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
+  <button class="tbtn" id="bsh" title="Smart home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></svg></button>
+  <button class="tbtn" id="bdbg" title="Debug"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg></button>
+  <button class="tbtn" id="bdb" title="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4"/><path d="M12 8v4l3 2"/></svg></button>
+  <button class="tbtn" id="bset" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
 </div>
 
 <!-- ── Avatar ────────────────────────────────────────────────────────────────── -->
@@ -557,22 +576,33 @@
     <canvas id="viz" width="320" height="320"></canvas>
     <div id="circle">
       <div id="circle-name">J.A.R.V.I.S</div>
-      <div id="circle-sub">READY</div>
     </div>
+  </div>
+  <div id="hero-text">
+    <div id="hero-title"></div>
+    <div id="circle-sub"></div>
   </div>
 </div>
 
 <!-- ── Chat ──────────────────────────────────────────────────────────────────── -->
 <div id="chat-panel">
   <div id="scroll"></div>
+  <div id="chips">
+    <button class="chip" data-act="brief"></button>
+    <button class="chip" data-act="home"></button>
+    <button class="chip" data-act="reminders"></button>
+    <button class="chip" data-act="look"></button>
+  </div>
   <div id="inp-area">
-    <textarea id="inp" placeholder="INITIALIZE COMMAND…" disabled rows="1" dir="auto"></textarea>
-    <button class="ibtn" id="mic" disabled title="Voice input">MIC</button>
-    <button class="ibtn" id="mic-mode" title="Auto/Hold mode">AUTO</button>
-    <button class="ibtn" id="mic-lang" title="Voice input language">HE</button>
-    <button class="ibtn" id="cam-btn" disabled title="Toggle camera">CAM</button>
-    <button class="ibtn" id="send" disabled>SEND</button>
-    <button class="ibtn" id="stop" style="display:none;border-color:var(--err);color:var(--err)">STOP</button>
+    <div id="inp-field">
+      <textarea id="inp" placeholder="" disabled rows="1" dir="auto"></textarea>
+      <button class="pill" id="mic-mode" title="Auto/Hold mode">AUTO</button>
+      <button class="pill" id="mic-lang" title="Voice input language">HE</button>
+    </div>
+    <button class="rbtn" id="cam-btn" disabled title="Camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+    <button class="rbtn" id="stop" style="display:none" title="Stop"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
+    <button class="rbtn primary" id="send" disabled title="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    <button class="rbtn primary" id="mic" disabled title="Voice input"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
   </div>
 </div>
 
@@ -708,6 +738,8 @@ const $lBtn     = document.getElementById('login-btn');
 const $lErr     = document.getElementById('login-err');
 const $circle   = document.getElementById('circle');
 const $circleSub = document.getElementById('circle-sub');
+const $avatar   = document.getElementById('avatar-panel');
+const $heroTitle = document.getElementById('hero-title');
 const $viz      = document.getElementById('viz');
 const $micMode  = document.getElementById('mic-mode');
 
@@ -750,16 +782,36 @@ const b64u = buf =>
 const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 
 function ts() {
-  return new Date().toLocaleTimeString('en-US', {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
+  return new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
+// Interface language follows the microphone language (HE/EN).
+const L = (he, en) => (cfg.g('lang') || '').startsWith('he') ? he : en;
+const ICON_SPEAKER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+const ICON_MUTED = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/></svg>';
+
 // ── Circle state ──────────────────────────────────────────────────────────────
+const CIRCLE_LABELS = {
+  ONLINE: ['מוכן', 'Ready'], READY: ['מוכן', 'Ready'], CONNECTING: ['מתחבר…', 'Connecting…'],
+  OFFLINE: ['לא מחובר', 'Offline'], LISTENING: ['מקשיב…', 'Listening…'], SPEAKING: ['מדבר…', 'Speaking…'],
+};
+let circleLabel = 'READY';
 function setCircle(state, label) {
   $circle.className = state || '';
-  if (label !== undefined) $circleSub.textContent = label;
+  $avatar.dataset.state = state || '';
+  if (label !== undefined) circleLabel = label;
+  const l = CIRCLE_LABELS[circleLabel];
+  $circleSub.textContent = l ? L(l[0], l[1]) : circleLabel;
 }
+
+// Greeting and clock next to the reactor.
+function updateHero() {
+  const h = new Date().getHours();
+  const greet = h < 5 ? L('לילה טוב', 'Good night') : h < 12 ? L('בוקר טוב', 'Good morning')
+              : h < 17 ? L('צהריים טובים', 'Good afternoon') : h < 22 ? L('ערב טוב', 'Good evening') : L('לילה טוב', 'Good night');
+  $heroTitle.textContent = `${greet} · ${ts()}`;
+}
+setInterval(updateHero, 30000);
 
 // ── Shared AudioContext (iOS requires unlock via user gesture) ────────────────
 let audioCtx = null;
@@ -1150,15 +1202,11 @@ function extractText(m) {
 // ── Chat UI ───────────────────────────────────────────────────────────────────
 function addBubble(role, text, frameDataUrl) {
   const d = document.createElement('div');
-  d.className = 'msg';
-  const who = role === 'user'
-    ? `<span class="who-user">YOU</span>`
-    : `<span class="who-ai">JARVIS</span>`;
-  const imgHtml = frameDataUrl
-    ? `<img src="${frameDataUrl}" style="display:block;max-width:180px;max-height:110px;border-radius:6px;margin-top:6px;border:1px solid var(--border);opacity:.85">`
-    : '';
-  d.innerHTML = `<div class="msg-hdr"><span class="ts">[${ts()}]</span>${who}</div>`
-              + `<div class="msg-body" dir="auto">${esc(text)}${imgHtml}</div>`;
+  d.className = 'msg ' + (role === 'user' ? 'user' : 'ai');
+  const imgHtml = frameDataUrl ? `<img class="msg-img" src="${frameDataUrl}" alt="">` : '';
+  d.innerHTML = `<div class="msg-hdr"></div>`
+              + `<div class="msg-body" dir="auto">${esc(text)}</div>${imgHtml}`
+              + `<div class="msg-meta">${ts()}</div>`;
   $scroll.appendChild(d);
   scrollBot();
   return d;
@@ -1167,7 +1215,7 @@ function addBubble(role, text, frameDataUrl) {
 function addSys(text) {
   const d = document.createElement('div');
   d.className = 'sys-msg';
-  d.textContent = `— ${text.toUpperCase()} —`;
+  d.textContent = text;
   $scroll.appendChild(d);
   scrollBot();
 }
@@ -1175,9 +1223,8 @@ function addSys(text) {
 function showTyping() {
   if (typingEl) return;
   typingEl = document.createElement('div');
-  typingEl.className = 'msg';
-  typingEl.innerHTML = `<div class="msg-hdr"><span class="ts">[${ts()}]</span><span class="who-ai">JARVIS</span></div>`
-    + `<div class="typing-wrap"><div class="tdot"></div><div class="tdot"></div><div class="tdot"></div><span class="typing-label"></span></div>`;
+  typingEl.className = 'msg ai';
+  typingEl.innerHTML = `<div class="typing-wrap"><div class="tdot"></div><div class="tdot"></div><div class="tdot"></div><span class="typing-label"></span></div>`;
   $scroll.appendChild(typingEl);
   scrollBot();
   $send.style.display = 'none';
@@ -1264,7 +1311,6 @@ async function startCamera(deviceId) {
     $camVideo.srcObject = camStream;
     $camPip.classList.add('open');
     $camBtn.classList.add('cam-on');
-    $camBtn.textContent = 'CAM ●';
     // Populate list now that we have permission
     await populateCameras();
     // Set select to active device
@@ -1281,7 +1327,6 @@ function stopCamera() {
   $camVideo.srcObject = null;
   $camPip.classList.remove('open');
   $camBtn.classList.remove('cam-on');
-  $camBtn.textContent = 'CAM';
 }
 
 function captureFrame() {
@@ -1314,6 +1359,7 @@ async function sendMsg() {
   const text = $inp.value.trim();
   if (!text || !ws || ws.readyState !== 1) return;
   $inp.value = ''; $inp.style.height = 'auto';
+  syncInputButtons();
 
   const frame = captureFrame();
   addBubble('user', text, frame);
@@ -1592,7 +1638,7 @@ function showNotify(p) {
   const bubble = addBubble('ai', '');
   const when = p.late && p.ts ? ' · ' + new Date(p.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
   bubble.querySelector('.msg-hdr').insertAdjacentHTML('beforeend',
-    `<span class="who-tag">${p.kind === 'reminder' ? '⏰ REMINDER' : '⏱ SCHEDULED'}${esc(when)}</span>`);
+    `<span class="who-tag">${p.kind === 'reminder' ? L('⏰ תזכורת', '⏰ REMINDER') : L('⏱ משימה מתוזמנת', '⏱ SCHEDULED')}${esc(when)}</span>`);
   if (p.speak && !p.late) speak(p.text || '', bubble);
   else bubble.querySelector('.msg-body').textContent = p.text || '';
   if (p.devicesChanged) { showToast('Device updated'); if (shOpen) loadShDevices(); }
@@ -1633,9 +1679,50 @@ let recognition  = null;
 let micTranscript = '';
 let micHoldMode  = false;
 
+// ── Input bar: the big button is the microphone, or Send once there is text ────
+const $inpArea = document.getElementById('inp-area');
+function syncInputButtons() { $inpArea.classList.toggle('has-text', !!$inp.value.trim()); }
+$inp.addEventListener('input', syncInputButtons);
+
+// ── Quick actions ────────────────────────────────────────────────────────────
+const CHIPS = {
+  brief:     [['☀️ תדריך', '☀️ Briefing'],
+              ['תן לי תדריך קצר להיום: מזג האוויר, התזכורות שלי להיום ומה דלוק בבית.',
+               'Give me a short briefing for today: the weather, my reminders for today and what is on at home.']],
+  home:      [['🏠 הבית', '🏠 Home'], null],
+  reminders: [['⏰ תזכורות', '⏰ Reminders'],
+              ['אילו תזכורות ומשימות מתוזמנות יש לי?', 'Which reminders and scheduled tasks do I have?']],
+  look:      [['📷 מה אתה רואה?', '📷 What do you see?'], ['מה אתה רואה?', 'What do you see?']],
+};
+function askNow(text) {
+  if (!ws || ws.readyState !== 1) return;
+  $inp.value = text;
+  sendMsg();
+}
+document.querySelectorAll('.chip').forEach(btn => btn.addEventListener('click', () => {
+  unlockAudioCtx();   // iOS: synchronously inside the tap
+  const [, say] = CHIPS[btn.dataset.act];
+  if (btn.dataset.act === 'home') { $bsh.click(); return; }
+  if (btn.dataset.act === 'look' && !camStream) {
+    // Open the camera, then ask once a frame can be captured.
+    startCamera().then(() => setTimeout(() => { if (camStream) askNow(L(...say)); }, 900));
+    return;
+  }
+  askNow(L(...say));
+}));
+
+function applyLang() {
+  const he = (cfg.g('lang') || '').startsWith('he');
+  document.querySelectorAll('.chip').forEach(btn => { btn.textContent = L(...CHIPS[btn.dataset.act][0]); });
+  $inp.placeholder = L('כתוב לג׳רוויס…', 'Message Jarvis…');
+  $avatar.dir = $inpArea.dir = document.getElementById('chips').dir = he ? 'rtl' : 'ltr';
+  updateHero();
+  setCircle($circle.className);
+}
+
 // Quick switch of the microphone language (same setting as in CFG).
 const $micLang = document.getElementById('mic-lang');
-function showMicLang() { $micLang.textContent = cfg.g('lang').startsWith('he') ? 'HE' : 'EN'; }
+function showMicLang() { $micLang.textContent = cfg.g('lang').startsWith('he') ? 'HE' : 'EN'; applyLang(); }
 $micLang.addEventListener('click', () => {
   cfg.s('lang', cfg.g('lang').startsWith('he') ? 'en-US' : 'he-IL');
   showMicLang();
@@ -1666,6 +1753,7 @@ function startMic() {
   micTranscript = '';
   micInterim = '';
   $mic.classList.add('recording');
+  $inpArea.classList.add('rec');
   setCircle('recording', 'LISTENING');
   startMicViz();
   openRecognition(SR);
@@ -1678,6 +1766,8 @@ function finishMic() {
   if (!micTranscript.trim() && micInterim.trim()) micTranscript = micInterim.trim();
   micInterim = '';
   $mic.classList.remove('recording');
+  $inpArea.classList.remove('rec');
+  syncInputButtons();
   stopMicViz();
   setCircle('', 'ONLINE');
   $inp.value = micTranscript;
@@ -1747,7 +1837,7 @@ $bmute.addEventListener('click', () => {
   muted = !muted;
   cfg.s('muted', muted ? 'true' : 'false');
   $bmute.classList.toggle('muted', muted);
-  $bmute.textContent = muted ? 'UNMUTE' : 'MUTE';
+  $bmute.innerHTML = muted ? ICON_MUTED : ICON_SPEAKER;
 });
 
 $bdbg.addEventListener('click', () => {
@@ -1918,9 +2008,9 @@ $dbOv.addEventListener('click', e => { if (e.target === $dbOv) { $dbOv.classList
 // ── Init ──────────────────────────────────────────────────────────────────────
 // Clear old baked-in default voice so server/user choice takes effect
 if (localStorage.getItem('j_elv') === 'pNInz6obpgDQGcFmaJgB') localStorage.removeItem('j_elv');
-if (muted) { $bmute.classList.add('muted'); $bmute.textContent = 'UNMUTE'; }
+if (muted) { $bmute.classList.add('muted'); $bmute.innerHTML = ICON_MUTED; }
 const draft = sessionStorage.getItem('j_draft');
-if (draft) { $inp.value = draft; sessionStorage.removeItem('j_draft'); }
+if (draft) { $inp.value = draft; sessionStorage.removeItem('j_draft'); syncInputButtons(); }
 if (sessionTk) { $loginSc.classList.add('hidden'); fetchServerConfig().then(connect); }
 else {
   fetch('/jarvis-api/session').then(r => r.ok ? r.json() : null).then(d => {

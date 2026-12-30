@@ -140,6 +140,9 @@ print(f'3. Open https://t.me/{me["username"]} , press Start (or send any message
 with open('/dev/tty') as tty:
     tty.readline()
 chats = [u['message']['chat'] for u in call('getUpdates').get('result', []) if 'message' in u]
+if not chats and keys.get('telegram_bot_token') == token and keys.get('telegram_chat_id'):
+    # Jarvis is already talking to this bot and may have picked the message up first.
+    chats = [{'id': int(keys['telegram_chat_id'])}]
 if not chats:
     sys.exit('Nothing saved: no message reached the bot yet. Send it a message and run this again.')
 chat = chats[-1]
@@ -148,7 +151,7 @@ tmp = path + '.tmp'
 with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
     json.dump(keys, f, indent=2)
 os.replace(tmp, path)
-call('sendMessage', chat_id=chat['id'], text='JARVIS is connected. Reminders will arrive here.')
+call('sendMessage', chat_id=chat['id'], text='JARVIS is connected. Write to me or send a voice message; reminders will arrive here too.')
 print(f'Saved (chat with {chat.get("first_name") or chat.get("title") or chat["id"]}). A test message was sent.')
 PY
     ;;
