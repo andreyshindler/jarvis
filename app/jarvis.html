@@ -825,11 +825,14 @@ function vizFrame() {
 }
 
 // Mic audio capture for visualization
-let micAudioCtx = null, micStream = null;
+let micAudioCtx = null, micStream = null, micVizGen = 0;
 
 async function startMicViz() {
+  const gen = ++micVizGen;
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    if (gen !== micVizGen) { stream.getTracks().forEach(t => t.stop()); return; } // mic already stopped
+    micStream = stream;
     micAudioCtx = new AudioContext();
     const analyser = micAudioCtx.createAnalyser();
     analyser.fftSize = 256;
@@ -839,6 +842,7 @@ async function startMicViz() {
 }
 
 function stopMicViz() {
+  micVizGen++;
   stopViz();
   micStream?.getTracks().forEach(t => t.stop());
   micStream = null;
@@ -1366,10 +1370,9 @@ $inp.addEventListener('input', () => {
 
 document.addEventListener('keydown', e => {
   if (e.key !== ' ') return;
-  const tag = document.activeElement?.tagName;
-  if (tag === 'TEXTAREA' || tag === 'INPUT') {
-    if (document.activeElement === $inp && $inp.value.trim() !== '') return;
-  }
+  const el = document.activeElement;
+  if (el && el !== $inp && (['TEXTAREA', 'INPUT', 'SELECT', 'BUTTON'].includes(el.tagName) || el.isContentEditable)) return;
+  if (el === $inp && $inp.value.trim() !== '') return;
   if ($mic.disabled) return;
   e.preventDefault();
   $mic.click();
@@ -1386,18 +1389,43 @@ $micMode.addEventListener('click', () => {
   $micMode.classList.toggle('hold', micHoldMode);
 });
 
+// Chrome ends a recognition with "no-speech" after only a few seconds of silence (often before
+// the user has started talking). While the user hasn't stopped the mic, quietly restart it
+// until MIC_LISTEN_MS has passed, and report a missed attempt once, not per timeout.
+const MIC_LISTEN_MS = 20000;
+let micWanted = false, micDeadline = 0, micNoSpeech = false;
+
 function startMic() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { addSys('Speech recognition not supported in this browser'); return; }
+  micWanted = true;
+  micDeadline = Date.now() + MIC_LISTEN_MS;
   micTranscript = '';
+  $mic.classList.add('recording');
+  setCircle('recording', 'LISTENING');
+  startMicViz();
+  openRecognition(SR);
+}
+
+function finishMic() {
+  micWanted = false;
+  recognition = null;
+  $mic.classList.remove('recording');
+  stopMicViz();
+  setCircle('', 'ONLINE');
+  $inp.value = micTranscript;
+  if (micTranscript.trim()) { sendMsg(); return; }
+  if (micNoSpeech) addSys(cfg.g('lang').startsWith('he')
+    ? 'לא שמעתי דיבור. לחץ MIC ודבר שוב.'
+    : "Didn't hear any speech. Press MIC and try again.");
+}
+
+function openRecognition(SR) {
+  micNoSpeech = false;
   recognition = new SR();
   recognition.lang = cfg.g('lang');
   recognition.continuous = micHoldMode;
   recognition.interimResults = micHoldMode;
-  $mic.classList.add('recording');
-  setCircle('recording', 'LISTENING');
-  startMicViz();
-
   recognition.onresult = e => {
     if (micHoldMode) {
       let final = '';
@@ -1414,21 +1442,22 @@ function startMic() {
     $inp.style.height = Math.min($inp.scrollHeight, 110) + 'px';
   };
 
-  recognition.onerror = e => { if (e.error !== 'aborted') addSys('Mic error: ' + e.error); };
+  recognition.onerror = e => {
+    if (e.error === 'no-speech') { micNoSpeech = true; return; }
+    if (e.error !== 'aborted') addSys('Mic error: ' + e.error);
+  };
   recognition.onend = () => {
-    recognition = null;
-    $mic.classList.remove('recording');
-    stopMicViz();
-    setCircle('', 'ONLINE');
-    $inp.value = micTranscript;
-    if (micTranscript.trim()) sendMsg();
+    if (micWanted && micNoSpeech && !micTranscript.trim() && Date.now() < micDeadline) {
+      try { openRecognition(SR); return; } catch (err) { /* restart refused: finish below */ }
+    }
+    finishMic();
   };
   recognition.start();
 }
 
 $mic.addEventListener('click', () => {
   unlockAudioCtx();
-  if (recognition) { recognition.stop(); return; }
+  if (recognition) { micWanted = false; recognition.stop(); return; }
   startMic();
 });
 
