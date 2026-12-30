@@ -587,6 +587,8 @@ def _tool_label(block):
         return 'Controlling your devices…'
     if 'tools/tuya.py' in cmd:
         return 'Checking your devices…'
+    if 'tools/brain.py' in cmd or (name == 'Read' and '/brain/' in '/' + str((block.get('input') or {}).get('file_path', ''))):
+        return 'Checking your Second Brain…'
     if name in ('Write', 'Edit'):
         return 'Saving a note…'
     if name in ('Read', 'Glob', 'Grep'):

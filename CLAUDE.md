@@ -22,10 +22,11 @@ browser (app/jarvis.html) ──HTTPS/WSS──> nginx ──> container "jarvis
   - [JARVIS.md](agent/JARVIS.md) — persona/system prompt (`--append-system-prompt-file`)
   - [permissions.json](agent/permissions.json) — tool allowlist (`--allowedTools` / `--disallowedTools`)
   - [tools/tuya.py](agent/tools/tuya.py) — Tuya CLI Claude may run; also imported by the bridge
+  - [tools/brain.py](agent/tools/brain.py) — read-only search/read of the owner's Second Brain wiki (`/agent/brain`)
   - [tools/schedule.py](agent/tools/schedule.py) — reminders / scheduled tasks CLI Claude may run (`/data/schedules.json`); the bridge imports it and calls `take_due()`
   - `memory/` — Jarvis's own notes (bind-mounted from `./memory` on the host)
 - **[Dockerfile](Dockerfile)**, **[docker-compose.yml](docker-compose.yml)**, **[docker/](docker/)** — image, tmux layout ([start.sh](docker/start.sh)), [jarvis-claude](docker/jarvis-claude).
-- **[scripts/jarvis.sh](scripts/jarvis.sh)** — host helper: `up | down | attach | login | passwd | logs | status | shell | update | new-chat | autoupdate on|off|status | azure-key | telegram | backup now|on|off|status|key|restore`.
+- **[scripts/jarvis.sh](scripts/jarvis.sh)** — host helper: `up | down | attach | login | passwd | logs | status | shell | update | new-chat | autoupdate on|off|status | azure-key | telegram | brain [path|off] | backup now|on|off|status|key|restore`.
 - **[scripts/backup.sh](scripts/backup.sh)** — encrypted backup (openssl AES-256, passphrase in `~/.config/jarvis/backup.key`) of `data/` (minus logs/uploads), `memory/`, `.env` and the `claude-home` volume into `~/jarvis-backups`, newest 14 kept; nightly via cron (`jarvis.sh backup on`, 03:17).
 - **[scripts/auto-update.sh](scripts/auto-update.sh)** — cron job (every minute): fast-forwards to `origin/main` and rebuilds when it changed; won't retry a commit that failed. Pull-based, so no inbound port or SSH key in GitHub. **Merging to main deploys.**
 - **[nginx-jarvis.conf](nginx-jarvis.conf)** — location blocks for the VPS `server {}`.
@@ -90,11 +91,12 @@ All logic is inline JavaScript in a single file. Key sections:
 
 - Image: node:22 + python venv (aiohttp, edge-tts) + `@anthropic-ai/claude-code` + tmux, user `jarvis` (uid = host user), `tini` → [docker/start.sh](docker/start.sh).
 - tmux session `jarvis`: window 0 `bridge` (auto-restart loop), 1 `chat` (`tail -F chat.log`), 2 `claude` (run `jarvis-claude` to open the web conversation interactively with the same persona/allowlist).
-- Volumes: `./data:/data`, `./memory:/agent/memory`, named `claude-home:/home/jarvis` (Claude login + transcripts). Hardening: `cap_drop: ALL`, `no-new-privileges`, mem/pids limits, no docker socket.
+- Volumes: `./data:/data`, `./memory:/agent/memory`, `${JARVIS_BRAIN_WIKI:-./brain}:/agent/brain:ro` (the owner's Second Brain wiki, another project on the same VPS, **read-only**; `jarvis.sh brain` checks the host user can read it, prints the `setfacl` commands if not, writes `JARVIS_BRAIN_WIKI` to `.env` and recreates the container), named `claude-home:/home/jarvis` (Claude login + transcripts). Hardening: `cap_drop: ALL`, `no-new-privileges`, mem/pids limits, no docker socket.
 - Claude auth: subscription login via `./scripts/jarvis.sh login` (persists in `claude-home`), or `CLAUDE_CODE_OAUTH_TOKEN` in `.env` from `claude setup-token`.
 
 ## Rules for future changes
 
+- **The Second Brain stays read-only for Jarvis**: keep the `:ro` mount, allow only `Read(brain/**)` and `tools/brain.py` (which never writes and refuses paths that resolve outside the wiki); never add `Write`/`Edit` rules for `brain/` and never mount the whole second-brain repo (its own `CLAUDE.md` would load as instructions).
 - **Tool permissions live in `agent/permissions.json` and are passed as CLI flags.** Do not move them into `agent/.claude/settings.json`: Claude Code ignores workspace permission rules until the folder is trusted interactively, so headless Jarvis would silently lose its tools. Keep `--permission-mode dontAsk` so anything not allowed is denied, and never allow general `Bash`, reads of `/data`, or `~/.claude`.
 - Persona changes go in `agent/JARVIS.md`. Note: a conversation keeps the system prompt it started with; use `/new` to pick up changes.
 - **TTS text must always go through `stripMarkdown()`** before ElevenLabs.

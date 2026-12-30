@@ -2,6 +2,7 @@
 .env
 data/
 memory/
+brain/
 scripts/
 .claude/
 *.md

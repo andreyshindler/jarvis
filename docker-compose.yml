@@ -20,6 +20,8 @@ services:
       - ./data:/data
       # Jarvis's own notes (host: ./memory)
       - ./memory:/agent/memory
+      # The owner's Second Brain wiki, READ-ONLY (set with: ./scripts/jarvis.sh brain)
+      - ${JARVIS_BRAIN_WIKI:-./brain}:/agent/brain:ro
       # Claude Code login + conversation history (survives rebuilds)
       - claude-home:/home/jarvis
     security_opt:
