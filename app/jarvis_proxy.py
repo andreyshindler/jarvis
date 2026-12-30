@@ -52,6 +52,10 @@ TTS_FALLBACK = os.environ.get('JARVIS_TTS_FALLBACK', 'edge').strip().lower()
 EDGE_VOICE_HE = os.environ.get('JARVIS_EDGE_VOICE_HE', 'he-IL-AvriNeural').strip()
 EDGE_VOICE_EN = os.environ.get('JARVIS_EDGE_VOICE_EN', 'en-GB-RyanNeural').strip()
 EDGE_RATE = os.environ.get('JARVIS_EDGE_RATE', '+0%').strip()
+# The free Edge service answers most requests in under a second but sometimes stalls for 5-10 s.
+# If a request has not finished after this many seconds, an identical one is started and
+# whichever finishes first wins (0 = off).
+EDGE_HEDGE_SEC = float(os.environ.get('JARVIS_EDGE_HEDGE_SEC', '1.5'))
 
 AUTH_FILE     = os.path.join(DATA_DIR, 'jarvis-auth.json')
 SESSIONS_FILE = os.path.join(DATA_DIR, 'sessions.json')
@@ -508,28 +512,52 @@ def _edge_enabled():
     return edge_tts is not None and 'edge' in (TTS_HE_ENGINE, TTS_EN_ENGINE, TTS_FALLBACK)
 
 
-async def edge_speak(text, hebrew):
-    """Speak with Edge TTS; returns the same JSON shape as ElevenLabs /with-timestamps."""
-    spoken = hebrew_text.prepare(text) if hebrew else text.strip()
-    comm = edge_tts.Communicate(spoken, EDGE_VOICE_HE if hebrew else EDGE_VOICE_EN,
-                                rate=EDGE_RATE, boundary='WordBoundary')
+async def _edge_once(spoken, voice):
+    comm = edge_tts.Communicate(spoken, voice, rate=EDGE_RATE, boundary='WordBoundary')
     audio, chars, starts = bytearray(), [], []
-
-    async def run():
-        async for chunk in comm.stream():
-            if chunk['type'] == 'audio':
-                audio.extend(chunk.get('data') or b'')
-            elif chunk['type'] == 'WordBoundary':
-                t = chunk['offset'] / 10_000_000  # 100 ns ticks
-                if chars:
-                    chars.append(' '); starts.append(t)
-                for ch in chunk['text']:
-                    chars.append(ch); starts.append(t)
-    await asyncio.wait_for(run(), timeout=60)
+    async for chunk in comm.stream():
+        if chunk['type'] == 'audio':
+            audio.extend(chunk.get('data') or b'')
+        elif chunk['type'] == 'WordBoundary':
+            t = chunk['offset'] / 10_000_000  # 100 ns ticks
+            if chars:
+                chars.append(' '); starts.append(t)
+            for ch in chunk['text']:
+                chars.append(ch); starts.append(t)
     if not audio:
         raise RuntimeError('Edge TTS returned no audio')
     return {'audio_base64': base64.b64encode(bytes(audio)).decode(),
             'alignment': {'characters': chars, 'character_start_times_seconds': starts}}
+
+
+async def edge_speak(text, hebrew):
+    """Speak with Edge TTS; returns the same JSON shape as ElevenLabs /with-timestamps.
+    Hedged: a second identical request starts if the first is slow; the first to finish wins."""
+    spoken = hebrew_text.prepare(text) if hebrew else text.strip()
+    voice = EDGE_VOICE_HE if hebrew else EDGE_VOICE_EN
+    t0 = time.monotonic()
+    tasks = {asyncio.create_task(_edge_once(spoken, voice))}
+    hedged, error = False, None
+    try:
+        while tasks:
+            left = 60 - (time.monotonic() - t0)
+            if left <= 0:
+                raise asyncio.TimeoutError('Edge TTS timed out')
+            wait = min(left, EDGE_HEDGE_SEC) if EDGE_HEDGE_SEC > 0 and not hedged else left
+            done, tasks = await asyncio.wait(tasks, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if task.exception() is None:
+                    log.info('TTS ok: edge voice=%s chars=%d in %.1fs%s', voice, len(text),
+                             time.monotonic() - t0, ' (hedged)' if hedged else '')
+                    return task.result()
+                error = task.exception()
+            if not hedged and EDGE_HEDGE_SEC > 0 and (not done or error):
+                hedged = True  # slow or failed: race an identical request
+                tasks.add(asyncio.create_task(_edge_once(spoken, voice)))
+        raise error or RuntimeError('Edge TTS failed')
+    finally:
+        for task in tasks:
+            task.cancel()
 
 
 async def handle_tts(request):
@@ -558,7 +586,6 @@ async def handle_tts(request):
     except Exception as e:
         log.error('Edge TTS failed: %s', e)
         return web.json_response({'error': 'TTS failed'}, status=502)
-    log.info('TTS ok: edge voice=%s chars=%d', EDGE_VOICE_HE if hebrew else EDGE_VOICE_EN, len(text))
     return web.json_response(payload)
 
 
