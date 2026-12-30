@@ -12,6 +12,7 @@
 #   ./scripts/jarvis.sh update      git pull + up
 #   ./scripts/jarvis.sh new-chat    start a fresh Claude conversation
 #   ./scripts/jarvis.sh autoupdate on|off|status   deploy automatically when main changes (cron, every minute)
+#   ./scripts/jarvis.sh azure-key   save the Azure Speech key + region into data/apikeys.json (typed, not shown)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -75,5 +76,27 @@ case "${1:-help}" in
         ;;
     esac
     ;;
-  *)       sed -n '2,16p' "$0" ;;
+  azure-key)
+    # The key is typed at a hidden prompt and written straight into data/apikeys.json (mode 600).
+    # The bridge reads that file on every request, so no restart is needed.
+    prepare_dirs
+    python3 - data/apikeys.json <<'PY'
+import getpass, json, os, re, sys
+path = sys.argv[1]
+keys = json.load(open(path)) if os.path.exists(path) else {}
+key = getpass.getpass('Azure Speech KEY 1 (input hidden): ').strip()
+with open('/dev/tty') as tty:
+    print('Region / Location, e.g. westeurope: ', end='', flush=True)
+    region = tty.readline().strip().lower().replace(' ', '')
+if not key or not re.fullmatch(r'[a-z0-9]{2,40}', region):
+    sys.exit('Nothing saved: empty key or bad region.')
+keys['azure_speech_key'], keys['azure_speech_region'] = key, region
+tmp = path + '.tmp'
+with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+    json.dump(keys, f, indent=2)
+os.replace(tmp, path)
+print(f'Saved (key ending ...{key[-4:]}, region {region}). Jarvis uses Azure from the next reply.')
+PY
+    ;;
+  *)       sed -n '2,17p' "$0" ;;
 esac
