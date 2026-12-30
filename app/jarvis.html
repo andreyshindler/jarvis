@@ -727,6 +727,9 @@ let dbgOpen    = false;
 let shOpen     = false;
 let shDevices  = [];
 let sessionTk  = sessionStorage.getItem('j_session');
+// Filled in by the bridge when it serves the page; compared with hello-ok's version, so an open
+// page (or the home-screen app, which lives on in the background) reloads itself after a deploy.
+const PAGE_VERSION = '__JARVIS_VERSION__';
 
 const deviceId = (() => {
   const k = 'j_dev';
@@ -1017,6 +1020,18 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+function needsUpdate(serverVersion) {
+  if (!serverVersion || serverVersion === PAGE_VERSION || PAGE_VERSION.startsWith('__')) return false;
+  if (sessionStorage.getItem('j_reloaded_for') === serverVersion) return false;   // never loop
+  sessionStorage.setItem('j_reloaded_for', serverVersion);
+  if ($inp.value) sessionStorage.setItem('j_draft', $inp.value);
+  addSys('Jarvis was updated — reloading');
+  setStatus('connecting', 'Updating…');
+  // Let a reply that is being spoken finish first.
+  audioQ.then(() => setTimeout(() => location.reload(), 300));
+  return true;
+}
+
 function tx(obj) {
   if (!ws || ws.readyState !== 1) return;
   const s = JSON.stringify(obj);
@@ -1041,6 +1056,7 @@ async function handle(m) {
   }
   if (m.type === 'res' && m.id === 'init') {
     if (m.ok) {
+      if (needsUpdate(m.payload?.version)) return;
       setStatus('connected', 'Connected');
       if (dropShown) addSys('RECONNECTED'); else if (!reconnTries) addSys('SYSTEM ONLINE');
       reconnTries = 0; dropShown = false;
@@ -1873,6 +1889,8 @@ $dbOv.addEventListener('click', e => { if (e.target === $dbOv) { $dbOv.classList
 // Clear old baked-in default voice so server/user choice takes effect
 if (localStorage.getItem('j_elv') === 'pNInz6obpgDQGcFmaJgB') localStorage.removeItem('j_elv');
 if (muted) { $bmute.classList.add('muted'); $bmute.textContent = 'UNMUTE'; }
+const draft = sessionStorage.getItem('j_draft');
+if (draft) { $inp.value = draft; sessionStorage.removeItem('j_draft'); }
 if (sessionTk) { $loginSc.classList.add('hidden'); fetchServerConfig().then(connect); }
 else {
   fetch('/jarvis-api/session').then(r => r.ok ? r.json() : null).then(d => {
