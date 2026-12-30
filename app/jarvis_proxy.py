@@ -47,6 +47,17 @@ WARM_SETTLE_SEC = float(os.environ.get('JARVIS_CLAUDE_SETTLE_SEC', '15'))
 # first sentence instead of after the whole reply (0 = send it only when complete).
 CLAUDE_STREAM = os.environ.get('JARVIS_STREAM', '1') != '0'
 TELEGRAM_URL = os.environ.get('JARVIS_TELEGRAM_URL', 'https://api.telegram.org').rstrip('/')
+# Two-way Telegram: messages from the owner's chat (the chat id saved with
+# ./scripts/jarvis.sh telegram) are answered like messages from the page; voice messages are
+# transcribed with Azure Speech. 0 = Telegram only receives notifications.
+TELEGRAM_CHAT = os.environ.get('JARVIS_TELEGRAM_CHAT', '1') != '0'
+# Answer a voice message with a voice message too ('voice'), every message ('always') or never.
+TELEGRAM_VOICE_REPLY = os.environ.get('JARVIS_TELEGRAM_VOICE_REPLY', 'voice').strip().lower()
+AZURE_STT_URL = os.environ.get('JARVIS_AZURE_STT_URL', 'https://{region}.stt.speech.microsoft.com').rstrip('/')
+# Languages tried, in order, for a voice message (the first that is understood wins).
+STT_LANGS = [x.strip() for x in os.environ.get('JARVIS_STT_LANGS', 'he-IL,en-US').split(',') if x.strip()]
+# Azure's free tier includes 5 hours of speech recognition a month.
+AZURE_STT_MONTHLY_SEC = int(os.environ.get('JARVIS_AZURE_STT_MONTHLY_SEC', '18000'))
 SCHEDULE_TICK_SEC = float(os.environ.get('JARVIS_SCHEDULE_TICK_SEC', '15'))
 SESSION_TTL = int(os.environ.get('JARVIS_SESSION_TTL_DAYS', '30')) * 86400
 UPLOAD_RETENTION = int(os.environ.get('JARVIS_UPLOAD_RETENTION_DAYS', '7')) * 86400
@@ -79,6 +90,7 @@ EDGE_HEDGE_SEC = float(os.environ.get('JARVIS_EDGE_HEDGE_SEC', '1.5'))
 # 0 = don't count against a limit.
 AZURE_MONTHLY_CHARS = int(os.environ.get('JARVIS_AZURE_MONTHLY_CHARS', '500000'))
 ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(HTML_FILE)), 'icons')
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(HTML_FILE)), 'fonts')
 
 AUTH_FILE     = os.path.join(DATA_DIR, 'jarvis-auth.json')
 SESSIONS_FILE = os.path.join(DATA_DIR, 'sessions.json')
@@ -86,6 +98,7 @@ CLAUDE_SESSION_FILE = os.path.join(DATA_DIR, 'claude-session.json')
 APIKEYS_FILE  = os.path.join(DATA_DIR, 'apikeys.json')
 USAGE_FILE    = os.path.join(DATA_DIR, 'tts-usage.json')
 OUTBOX_FILE   = os.path.join(DATA_DIR, 'outbox.json')
+TELEGRAM_STATE_FILE = os.path.join(DATA_DIR, 'telegram-state.json')
 DB_FILE       = os.path.join(DATA_DIR, 'jarvis.db')
 UPLOAD_DIR    = os.path.join(DATA_DIR, 'uploads')
 LOG_DIR       = os.path.join(DATA_DIR, 'logs')
@@ -695,6 +708,16 @@ async def handle_icon(request):
     return web.FileResponse(path, headers={'Cache-Control': 'max-age=86400'})
 
 
+async def handle_font(request):
+    name = request.match_info['name']
+    if not re.fullmatch(r'[a-z0-9-]+\.woff2', name):
+        raise web.HTTPNotFound()
+    path = os.path.join(FONT_DIR, name)
+    if not os.path.isfile(path):
+        raise web.HTTPNotFound()
+    return web.FileResponse(path, headers={'Cache-Control': 'max-age=604800', 'Content-Type': 'font/woff2'})
+
+
 async def handle_login(request):
     ip = client_ip(request)
     if too_many_failures(ip):
@@ -745,7 +768,8 @@ async def handle_config(request):
         'tts_available':    _tts_any_available(),
         'elevenlabs_voice': keys.get('elevenlabs_voice', 'pNInz6obpgDQGcFmaJgB'),
         'azure_usage': ({'month': azure_usage()['month'], 'chars': azure_usage()['azure_chars'],
-                         'limit': AZURE_MONTHLY_CHARS} if _azure_keys()[0] else None),
+                         'limit': AZURE_MONTHLY_CHARS, 'stt_seconds': azure_usage()['stt_seconds'],
+                         'stt_limit': AZURE_STT_MONTHLY_SEC} if _azure_keys()[0] else None),
     })
 
 
@@ -763,6 +787,7 @@ def azure_usage():
     d = _read_json(USAGE_FILE, {})
     if d.get('month') != _usage_month():
         d = {'month': _usage_month(), 'azure_chars': 0, 'warned': 0}
+    d.setdefault('stt_seconds', 0)
     return d
 
 
@@ -841,6 +866,53 @@ async def azure_speak(http, text, hebrew):
     log.info('TTS ok: azure voice=%s chars=%d in %.1fs', voice, len(text), time.monotonic() - t0)
     await _count_azure(len(spoken))
     return {'audio_base64': base64.b64encode(audio).decode(), 'alignment': None}
+
+
+async def speech_audio(http, text):
+    """MP3 bytes of `text` from Azure or Edge (for Telegram voice replies), or None."""
+    hebrew = bool(_HEBREW_RE.search(text))
+    for engine in _tts_engines(hebrew):
+        if engine not in ('azure', 'edge') or not _engine_available(engine):
+            continue
+        try:
+            res = await (azure_speak(http, text, hebrew) if engine == 'azure' else edge_speak(text, hebrew))
+            return base64.b64decode(res['audio_base64'])
+        except Exception as e:
+            log.error('%s TTS failed: %s', engine, e)
+    return None
+
+
+async def azure_transcribe(http, audio, content_type, seconds):
+    """Speech to text with Azure Speech (REST, short audio up to 60 s).
+    Returns (text, None) or (None, reason)."""
+    key, region = _azure_keys()
+    if not key:
+        return None, 'no-key'
+    d = azure_usage()
+    if AZURE_STT_MONTHLY_SEC > 0 and d['stt_seconds'] >= AZURE_STT_MONTHLY_SEC:
+        return None, 'quota'
+    for lang in STT_LANGS:
+        url = (f"{AZURE_STT_URL.format(region=region)}/speech/recognition/conversation/"
+               f"cognitiveservices/v1?language={lang}&format=simple")
+        t0 = time.monotonic()
+        async with http.post(url, data=audio, headers={
+                'Ocp-Apim-Subscription-Key': key, 'Content-Type': content_type,
+                'Accept': 'application/json', 'User-Agent': 'jarvis'},
+                timeout=aiohttp.ClientTimeout(total=40)) as r:
+            body = await r.read()
+        d = azure_usage(); d['stt_seconds'] += max(1, int(seconds)); _write_json_private(USAGE_FILE, d)
+        if r.status != 200:
+            log.error('Azure STT HTTP %s: %s', r.status, body[:200])
+            return None, 'error'
+        try:
+            res = json.loads(body)
+        except ValueError:
+            return None, 'error'
+        text = (res.get('DisplayText') or '').strip()
+        log.info('STT %s: %s in %.1fs', lang, res.get('RecognitionStatus'), time.monotonic() - t0)
+        if res.get('RecognitionStatus') == 'Success' and text:
+            return text, None
+    return None, 'no-speech'
 
 
 async def _edge_once(spoken, voice):
@@ -1144,6 +1216,182 @@ async def telegram_send(text, kind):
         return False
 
 
+# ── Telegram conversation ──────────────────────────────────────────────────────
+# Long polling (no inbound port or webhook needed). Only the owner's chat is answered; it
+# shares the one Claude conversation with the page. Replies go back to Telegram only.
+
+TG_TEXT_MAX = 4000
+
+
+async def _tg(method, token, timeout=20, **kw):
+    async with http_client.post(f'{TELEGRAM_URL}/bot{token}/{method}', timeout=aiohttp.ClientTimeout(total=timeout),
+                                **kw) as r:
+        try:
+            data = await r.json(content_type=None)
+        except Exception:
+            data = {}
+        return r.status, data
+
+
+async def _tg_send_text(token, chat, text):
+    for i in range(0, len(text), TG_TEXT_MAX):
+        status, _ = await _tg('sendMessage', token, json={'chat_id': chat, 'text': text[i:i + TG_TEXT_MAX]})
+        if status != 200:
+            log.error('Telegram sendMessage: HTTP %s', status)
+
+
+async def _tg_download(token, file_id, max_bytes):
+    status, data = await _tg('getFile', token, json={'file_id': file_id})
+    path = (data.get('result') or {}).get('file_path')
+    if status != 200 or not path or (data['result'].get('file_size') or 0) > max_bytes:
+        return None
+    async with http_client.get(f'{TELEGRAM_URL}/file/bot{token}/{path}',
+                               timeout=aiohttp.ClientTimeout(total=60)) as r:
+        if r.status != 200:
+            return None
+        body = await r.content.read(max_bytes + 1)
+        return body if len(body) <= max_bytes else None
+
+
+async def _tg_keep_status(token, chat, action):
+    """'typing…' / 'recording voice…' in the chat until cancelled."""
+    while True:
+        try:
+            await _tg('sendChatAction', token, timeout=10, json={'chat_id': chat, 'action': action})
+        except Exception:
+            pass
+        await asyncio.sleep(4.5)
+
+
+TG_SAY = {
+    'quota': 'Voice messages are paused: this month\'s free speech recognition is used up. Please type instead.',
+    'no-key': 'I can\'t understand voice messages yet (Azure Speech is not set up). Please type instead.',
+    'no-speech': 'I couldn\'t make out any words in that voice message. Could you try again?',
+    'error': 'Speech recognition failed just now. Please try again or type.',
+    'long': 'Please keep voice messages under a minute.',
+}
+
+
+async def telegram_handle(token, chat, msg):
+    text = (msg.get('text') or msg.get('caption') or '').strip()
+    images, voice_in = [], False
+    if text.lower() in ('/start', '/help'):
+        await _tg_send_text(token, chat, 'JARVIS here. Write or send me a voice message. /new starts a fresh conversation.')
+        return
+    if text.lower() in RESET_COMMANDS:
+        await agent.new_conversation()
+        chat_log('\u2014 new conversation (Telegram) \u2014')
+        await _tg_send_text(token, chat, 'New conversation started.')
+        return
+    voice = msg.get('voice')
+    if voice:
+        if (voice.get('duration') or 0) > 60:
+            await _tg_send_text(token, chat, TG_SAY['long'])
+            return
+        status = asyncio.create_task(_tg_keep_status(token, chat, 'typing'))
+        try:
+            audio = await _tg_download(token, voice['file_id'], 2 * 1024 * 1024)
+            heard, why = (await azure_transcribe(http_client, audio, 'audio/ogg; codecs=opus',
+                                                 voice.get('duration') or 1)) if audio else (None, 'error')
+        finally:
+            status.cancel()
+        if not heard:
+            await _tg_send_text(token, chat, TG_SAY[why])
+            return
+        text, voice_in = heard, True
+    if msg.get('photo'):
+        fitting = [p for p in msg['photo'] if (p.get('file_size') or 0) <= UPLOAD_MAX_BYTES]
+        data = await _tg_download(token, fitting[-1]['file_id'], UPLOAD_MAX_BYTES) if fitting else None
+        if data:
+            images.append(('image/jpeg', base64.b64encode(data).decode()))
+            name = f'{uuid.uuid4().hex}.jpg'
+            with open(os.path.join(UPLOAD_DIR, name), 'wb') as f:
+                f.write(data)
+            text = (text or 'What do you see?') + '\n\n(A photo from my phone is attached.)'
+    if not text:
+        await _tg_send_text(token, chat, 'I can read text, voice messages and photos.')
+        return
+
+    chat_log(f'TELEGRAM{" (voice)" if voice_in else ""}: {text}')
+    prefix = '(Telegram voice message, transcribed) ' if voice_in else '(Telegram) '
+    speak_back = TELEGRAM_VOICE_REPLY == 'always' or (TELEGRAM_VOICE_REPLY == 'voice' and voice_in)
+    status = asyncio.create_task(_tg_keep_status(token, chat, 'record_voice' if speak_back else 'typing'))
+    try:
+        res = await agent.ask(prefix + text, images)
+    finally:
+        status.cancel()
+    if res['error']:
+        await _tg_send_text(token, chat, friendly_error(res['error']))
+        return
+    reply = re.sub(r'\[TUYA:[^\]]+\]', '', res['text'] or '').strip() or '(no reply)'
+    chat_log(f'JARVIS (Telegram): {reply}')
+    usage = res['usage'] or {}
+    in_tok = (usage.get('input_tokens') or 0) + (usage.get('cache_read_input_tokens') or 0) \
+        + (usage.get('cache_creation_input_tokens') or 0)
+    await db_log_query(f'[telegram] {text}', reply, in_tok or None, usage.get('output_tokens'), res['cost'])
+    audio = await speech_audio(http_client, reply[:TTS_MAX_CHARS]) if speak_back else None
+    if audio:
+        form = aiohttp.FormData()
+        form.add_field('chat_id', chat)
+        form.add_field('caption', reply[:1000])
+        form.add_field('voice', audio, filename='jarvis.mp3', content_type='audio/mpeg')
+        status_code, _ = await _tg('sendVoice', token, timeout=60, data=form)
+        if status_code == 200 and len(reply) <= 1000:
+            return
+    await _tg_send_text(token, chat, reply)
+
+
+async def telegram_loop():
+    state = _read_json(TELEGRAM_STATE_FILE, {})
+    offset = state.get('offset')
+    last_warn = ''
+    while True:
+        token, chat = _telegram_keys()
+        if not TELEGRAM_CHAT or not token or http_client is None:
+            await asyncio.sleep(10)
+            continue
+        try:
+            params = {'timeout': 25, 'allowed_updates': ['message']}
+            if offset:
+                params['offset'] = offset
+            status, data = await _tg('getUpdates', token, timeout=40, json=params)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning('Telegram polling: %s', e.__class__.__name__)
+            await asyncio.sleep(5)
+            continue
+        if status != 200:
+            warn = f'HTTP {status}'
+            if warn != last_warn:  # never log the token
+                log.warning('Telegram polling: %s%s', warn,
+                            ' (another getUpdates is running, e.g. ./scripts/jarvis.sh telegram)' if status == 409 else '')
+                last_warn = warn
+            await asyncio.sleep(30 if status in (401, 404, 409) else 5)
+            continue
+        last_warn = ''
+        for upd in data.get('result') or []:
+            offset = upd['update_id'] + 1
+            _write_json_private(TELEGRAM_STATE_FILE, {'offset': offset})
+            msg = upd.get('message') or {}
+            if not msg:
+                continue
+            sender = str((msg.get('chat') or {}).get('id', ''))
+            if sender != chat:
+                log.warning('Telegram: ignored a message from another chat (%s)', sender)
+                continue
+            if 'offset' not in state and time.time() - msg.get('date', 0) > 600:
+                continue  # first start: don't answer old messages
+            try:
+                await telegram_handle(token, chat, msg)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception('Telegram message failed')
+                await _tg_send_text(token, chat, 'Something went wrong on the server. Please try again.')
+        state['offset'] = offset
+
+
 # ── Scheduled reminders and tasks ──────────────────────────────────────────────
 # Claude adds them with tools/schedule.py (allowlisted); the bridge checks every few seconds
 # and delivers what is due: a reminder is said as written, a task is run as a message to
@@ -1314,6 +1562,12 @@ def make_app():
         task.cancel()
     app.cleanup_ctx.append(scheduler)
 
+    async def telegram(app):
+        task = asyncio.create_task(telegram_loop())
+        yield
+        task.cancel()
+    app.cleanup_ctx.append(telegram)
+
     async def claude_process(app):
         warm = asyncio.create_task(agent.warm())  # ready before the first message
         yield
@@ -1326,6 +1580,7 @@ def make_app():
     app.router.add_get('/session', handle_session)
     app.router.add_get('/manifest.webmanifest', handle_manifest)
     app.router.add_get('/icons/{name}', handle_icon)
+    app.router.add_get('/fonts/{name}', handle_font)
     app.router.add_post('/logout', handle_logout)
     app.router.add_get('/config', handle_config)
     app.router.add_post('/tts', handle_tts)
