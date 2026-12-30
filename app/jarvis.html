@@ -1393,7 +1393,10 @@ $micMode.addEventListener('click', () => {
 // the user has started talking). While the user hasn't stopped the mic, quietly restart it
 // until MIC_LISTEN_MS has passed, and report a missed attempt once, not per timeout.
 const MIC_LISTEN_MS = 20000;
-let micWanted = false, micDeadline = 0, micNoSpeech = false;
+// AUTO mode listens continuously and sends once the user has been quiet this long
+// (a non-continuous recognition stops at the first short pause and loses the rest of the sentence).
+const MIC_SILENCE_MS = 1800;
+let micWanted = false, micDeadline = 0, micNoSpeech = false, micInterim = '', micSilenceTimer = null;
 
 function startMic() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1401,6 +1404,7 @@ function startMic() {
   micWanted = true;
   micDeadline = Date.now() + MIC_LISTEN_MS;
   micTranscript = '';
+  micInterim = '';
   $mic.classList.add('recording');
   setCircle('recording', 'LISTENING');
   startMicViz();
@@ -1410,6 +1414,9 @@ function startMic() {
 function finishMic() {
   micWanted = false;
   recognition = null;
+  clearTimeout(micSilenceTimer);
+  if (!micTranscript.trim() && micInterim.trim()) micTranscript = micInterim.trim();
+  micInterim = '';
   $mic.classList.remove('recording');
   stopMicViz();
   setCircle('', 'ONLINE');
@@ -1424,19 +1431,19 @@ function openRecognition(SR) {
   micNoSpeech = false;
   recognition = new SR();
   recognition.lang = cfg.g('lang');
-  recognition.continuous = micHoldMode;
-  recognition.interimResults = micHoldMode;
+  recognition.continuous = true;
+  recognition.interimResults = true;
   recognition.onresult = e => {
-    if (micHoldMode) {
-      let final = '';
-      for (const result of e.results) { if (result.isFinal) final += result[0].transcript; }
-      micTranscript = final;
-      let interim = '';
-      for (const result of e.results) { if (!result.isFinal) interim += result[0].transcript; }
-      $inp.value = micTranscript + (interim ? ' ' + interim : '');
-    } else {
-      micTranscript = e.results[0][0].transcript.trim();
-      $inp.value = micTranscript;
+    const finals = [], interims = [];
+    for (const result of e.results) (result.isFinal ? finals : interims).push(result[0].transcript);
+    const join = parts => parts.join(' ').replace(/\s+/g, ' ').trim();
+    micTranscript = join(finals);
+    micInterim = join([...finals, ...interims]);
+    $inp.value = micInterim;
+    if (!micHoldMode) {
+      // AUTO: send after a pause in speech; HOLD: keep listening until MIC is pressed again.
+      clearTimeout(micSilenceTimer);
+      micSilenceTimer = setTimeout(() => { if (recognition) { micWanted = false; recognition.stop(); } }, MIC_SILENCE_MS);
     }
     $inp.style.height = 'auto';
     $inp.style.height = Math.min($inp.scrollHeight, 110) + 'px';
@@ -1447,7 +1454,7 @@ function openRecognition(SR) {
     if (e.error !== 'aborted') addSys('Mic error: ' + e.error);
   };
   recognition.onend = () => {
-    if (micWanted && micNoSpeech && !micTranscript.trim() && Date.now() < micDeadline) {
+    if (micWanted && micNoSpeech && !micInterim.trim() && Date.now() < micDeadline) {
       try { openRecognition(SR); return; } catch (err) { /* restart refused: finish below */ }
     }
     finishMic();

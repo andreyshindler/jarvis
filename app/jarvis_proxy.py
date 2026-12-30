@@ -21,6 +21,12 @@ Requires: pip install aiohttp
 import aiohttp, asyncio, base64, hashlib, json, logging, os, re, secrets, sqlite3, sys, time, uuid
 from aiohttp import web
 
+try:
+    import edge_tts  # Microsoft Edge neural voices: free, no key (unofficial service)
+except ImportError:  # pragma: no cover - the image installs it
+    edge_tts = None
+import hebrew_text
+
 # ── Settings (env) ────────────────────────────────────────────────────────────
 
 DATA_DIR    = os.environ.get('JARVIS_DATA', '/data')
@@ -38,6 +44,14 @@ ELEVENLABS_URL = os.environ.get('JARVIS_ELEVENLABS_URL', 'https://api.elevenlabs
 # eleven_turbo_v2 (what the page asks for) is English-only. Hebrew text goes to a multilingual model.
 TTS_MODEL_HE = os.environ.get('JARVIS_TTS_MODEL_HE', 'eleven_v3').strip()
 TTS_MODEL_EN = os.environ.get('JARVIS_TTS_MODEL_EN', '').strip()  # empty = keep the page's choice
+# Which engine speaks each language: 'edge' (free Edge neural voices) or 'elevenlabs'.
+TTS_HE_ENGINE = os.environ.get('JARVIS_TTS_HE', 'edge').strip().lower()
+TTS_EN_ENGINE = os.environ.get('JARVIS_TTS_EN', 'elevenlabs').strip().lower()
+# When ElevenLabs fails (no key, out of credits, down): 'edge' speaks instead, 'none' stays silent.
+TTS_FALLBACK = os.environ.get('JARVIS_TTS_FALLBACK', 'edge').strip().lower()
+EDGE_VOICE_HE = os.environ.get('JARVIS_EDGE_VOICE_HE', 'he-IL-AvriNeural').strip()
+EDGE_VOICE_EN = os.environ.get('JARVIS_EDGE_VOICE_EN', 'en-GB-RyanNeural').strip()
+EDGE_RATE = os.environ.get('JARVIS_EDGE_RATE', '+0%').strip()
 
 AUTH_FILE     = os.path.join(DATA_DIR, 'jarvis-auth.json')
 SESSIONS_FILE = os.path.join(DATA_DIR, 'sessions.json')
@@ -479,7 +493,7 @@ async def handle_config(request):
         return web.json_response({'error': 'apikeys.json not found'}, status=500)
     # The ElevenLabs key itself never leaves the server: the page calls /tts instead.
     return web.json_response({
-        'tts_available':    bool(keys.get('elevenlabs')),
+        'tts_available':    bool(keys.get('elevenlabs')) or _edge_enabled(),
         'elevenlabs_voice': keys.get('elevenlabs_voice', 'pNInz6obpgDQGcFmaJgB'),
     })
 
@@ -490,26 +504,74 @@ TTS_MAX_CHARS = 5000
 _HEBREW_RE = re.compile(r'[\u0590-\u05FF]')
 
 
+def _edge_enabled():
+    return edge_tts is not None and 'edge' in (TTS_HE_ENGINE, TTS_EN_ENGINE, TTS_FALLBACK)
+
+
+async def edge_speak(text, hebrew):
+    """Speak with Edge TTS; returns the same JSON shape as ElevenLabs /with-timestamps."""
+    spoken = hebrew_text.prepare(text) if hebrew else text.strip()
+    comm = edge_tts.Communicate(spoken, EDGE_VOICE_HE if hebrew else EDGE_VOICE_EN,
+                                rate=EDGE_RATE, boundary='WordBoundary')
+    audio, chars, starts = bytearray(), [], []
+
+    async def run():
+        async for chunk in comm.stream():
+            if chunk['type'] == 'audio':
+                audio.extend(chunk.get('data') or b'')
+            elif chunk['type'] == 'WordBoundary':
+                t = chunk['offset'] / 10_000_000  # 100 ns ticks
+                if chars:
+                    chars.append(' '); starts.append(t)
+                for ch in chunk['text']:
+                    chars.append(ch); starts.append(t)
+    await asyncio.wait_for(run(), timeout=60)
+    if not audio:
+        raise RuntimeError('Edge TTS returned no audio')
+    return {'audio_base64': base64.b64encode(bytes(audio)).decode(),
+            'alignment': {'characters': chars, 'character_start_times_seconds': starts}}
+
+
 async def handle_tts(request):
-    """Proxy to ElevenLabs text-to-speech/with-timestamps; returns ElevenLabs' JSON unchanged."""
+    """Text to speech for the page. Returns ElevenLabs' /with-timestamps JSON shape
+    from ElevenLabs or Edge TTS, depending on the language and JARVIS_TTS_* settings."""
     if not authorized(request):
         return unauthorized()
     try:
         data = await request.json()
     except Exception:
         return web.json_response({'error': 'Invalid JSON'}, status=400)
+    text = str(data.get('text', ''))
+    if not text.strip() or len(text) > TTS_MAX_CHARS:
+        return web.json_response({'error': 'Bad text length'}, status=400)
+    hebrew = bool(_HEBREW_RE.search(text))
+    engine = TTS_HE_ENGINE if hebrew else TTS_EN_ENGINE
+    if engine == 'elevenlabs':
+        resp = await _elevenlabs_tts(request, data, text, hebrew)
+        if resp.status == 200 or TTS_FALLBACK != 'edge' or edge_tts is None:
+            return resp
+        log.info('ElevenLabs failed (%s); speaking with Edge TTS instead', resp.status)
+    if edge_tts is None:
+        return web.json_response({'error': 'Edge TTS not installed'}, status=503)
+    try:
+        payload = await edge_speak(text, hebrew)
+    except Exception as e:
+        log.error('Edge TTS failed: %s', e)
+        return web.json_response({'error': 'TTS failed'}, status=502)
+    log.info('TTS ok: edge voice=%s chars=%d', EDGE_VOICE_HE if hebrew else EDGE_VOICE_EN, len(text))
+    return web.json_response(payload)
+
+
+async def _elevenlabs_tts(request, data, text, hebrew):
     key = (_read_json(APIKEYS_FILE, {}) or {}).get('elevenlabs', '')
     if not key:
         return web.json_response({'error': 'ElevenLabs key not configured'}, status=503)
     voice_id = str(data.get('voice_id', ''))
-    text = str(data.get('text', ''))
     model_id = str(data.get('model_id', 'eleven_turbo_v2'))
     settings = data.get('voice_settings')
     if not _VOICE_ID_RE.match(voice_id) or not _MODEL_ID_RE.match(model_id):
         return web.json_response({'error': 'Bad voice_id or model_id'}, status=400)
-    if not text.strip() or len(text) > TTS_MAX_CHARS:
-        return web.json_response({'error': 'Bad text length'}, status=400)
-    if _HEBREW_RE.search(text):
+    if hebrew:
         model_id = TTS_MODEL_HE
     elif TTS_MODEL_EN:
         model_id = TTS_MODEL_EN
