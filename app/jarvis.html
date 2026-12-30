@@ -509,8 +509,10 @@
       #modal { padding: 20px 14px; }
     }
 
-    /* iPhone notch / home-indicator safe area */
-    body { padding-bottom: env(safe-area-inset-bottom); }
+    /* iPhone notch / status bar / home-indicator safe area. The page is drawn under the status
+       bar (black-translucent + viewport-fit=cover), so the top bar must start below it. */
+    body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+    #ov, #login-screen { padding-top: env(safe-area-inset-top); }
   </style>
 </head>
 <body>
@@ -563,6 +565,7 @@
     <textarea id="inp" placeholder="INITIALIZE COMMAND…" disabled rows="1" dir="auto"></textarea>
     <button class="ibtn" id="mic" disabled title="Voice input">MIC</button>
     <button class="ibtn" id="mic-mode" title="Auto/Hold mode">AUTO</button>
+    <button class="ibtn" id="mic-lang" title="Voice input language">HE</button>
     <button class="ibtn" id="cam-btn" disabled title="Toggle camera">CAM</button>
     <button class="ibtn" id="send" disabled>SEND</button>
     <button class="ibtn" id="stop" style="display:none;border-color:var(--err);color:var(--err)">STOP</button>
@@ -657,7 +660,7 @@
 
 <script>
 // ── Config ────────────────────────────────────────────────────────────────────
-const DEF = { elv: '', muted: 'false', lang: 'en-US' };
+const DEF = { elv: '', muted: 'false', lang: 'he-IL' };
 localStorage.removeItem('j_elk');  // old versions could keep an ElevenLabs key here
 const cfg = {
   g: k => localStorage.getItem('j_' + k) ?? DEF[k],
@@ -946,31 +949,73 @@ async function connect() {
   }
   setStatus('connecting', 'Connecting…');
   dbg('o', 'WS → ' + wsURL());
-  try { ws = new WebSocket(wsURL()); }
-  catch (e) { setStatus('', 'Failed'); addSys('Cannot open WebSocket: ' + e.message); return; }
+  let sock;
+  try { sock = ws = new WebSocket(wsURL()); }
+  catch (e) { setStatus('', 'Failed'); addSys('Cannot open WebSocket: ' + e.message); scheduleReconnect(); return; }
   ws.onopen    = () => dbg('o', 'Open — awaiting challenge…');
-  ws.onerror   = ()  => { setStatus('', 'Error'); addSys('Connection error.'); };
+  ws.onerror   = ()  => { if (ws === sock) setStatus('', 'Error'); };
   ws.onclose   = e   => {
+    if (ws !== sock) return;          // an older socket closing late
     ws = null;
     pending = {};
-    // Code 1006 = abnormal closure (proxy rejected with 401)
-    if (e.code === 1006 && sessionTk) {
-      sessionTk = null;
-      sessionStorage.removeItem('j_session');
-      setStatus('', 'Session expired');
-      $loginSc.classList.remove('hidden');
-      $lErr.textContent = 'Session expired — please log in again.';
-    } else {
-      setStatus('', `Closed (${e.code})`);
-      addSys(`Disconnected (${e.code}).`);
-    }
+    clearTimeout(pingT);
+    connectionLost(e.code);
   };
   ws.onmessage = async ev => {
+    clearTimeout(pingT);
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     dbg('i', JSON.stringify(m));
     await handle(m);
   };
 }
+
+// ── Reconnecting ──────────────────────────────────────────────────────────────
+// Phones drop the WebSocket whenever the app goes to the background, and a deploy restarts the
+// server. Neither is a logout: ask the server whether the login is still valid, and only show
+// the login screen if it says no; otherwise reconnect (at once when the page is visible again).
+let reconnT = null, reconnTries = 0, pingT = null, dropShown = false;
+
+async function loginStillValid() {
+  try {
+    const r = await fetch(`/jarvis-api/config?session=${encodeURIComponent(sessionTk)}`);
+    return r.status !== 401;
+  } catch (_) { return null; }        // offline: try again later
+}
+
+async function connectionLost(code) {
+  if (!sessionTk) return;
+  setStatus('connecting', 'Reconnecting…');
+  if (await loginStillValid() === false) {
+    sessionTk = null;
+    sessionStorage.removeItem('j_session');
+    setStatus('', 'Session expired');
+    $loginSc.classList.remove('hidden');
+    $lErr.textContent = 'Session expired — please log in again.';
+    return;
+  }
+  if (!dropShown && document.visibilityState === 'visible') { addSys(`Connection lost (${code}) — reconnecting`); dropShown = true; }
+  scheduleReconnect();
+}
+
+function scheduleReconnect() {
+  clearTimeout(reconnT);
+  const delay = Math.min(15000, 1000 * 2 ** reconnTries++);
+  reconnT = setTimeout(() => {
+    if (ws || !sessionTk) return;
+    if (document.visibilityState === 'visible') connect(); else scheduleReconnect();
+  }, delay);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !sessionTk) return;
+  if (!ws) { clearTimeout(reconnT); reconnTries = 0; connect(); return; }
+  if (ws.readyState === 1) {
+    // After a long sleep the socket can look open but be dead: expect an answer to a ping.
+    clearTimeout(pingT);
+    tx({ type: 'req', id: 'ping-' + Date.now(), method: 'ping' });
+    pingT = setTimeout(() => { const old = ws; ws = null; if (old) { old.onclose = null; old.close(); } connect(); }, 4000);
+  }
+});
 
 function tx(obj) {
   if (!ws || ws.readyState !== 1) return;
@@ -995,7 +1040,11 @@ async function handle(m) {
     return;
   }
   if (m.type === 'res' && m.id === 'init') {
-    if (m.ok) { setStatus('connected', 'Connected'); addSys('SYSTEM ONLINE'); }
+    if (m.ok) {
+      setStatus('connected', 'Connected');
+      if (dropShown) addSys('RECONNECTED'); else if (!reconnTries) addSys('SYSTEM ONLINE');
+      reconnTries = 0; dropShown = false;
+    }
     else { setStatus('', 'Auth failed'); addSys('Auth failed: ' + (m.error ?? 'unknown')); ws?.close(); }
     return;
   }
@@ -1538,6 +1587,16 @@ let recognition  = null;
 let micTranscript = '';
 let micHoldMode  = false;
 
+// Quick switch of the microphone language (same setting as in CFG).
+const $micLang = document.getElementById('mic-lang');
+function showMicLang() { $micLang.textContent = cfg.g('lang').startsWith('he') ? 'HE' : 'EN'; }
+$micLang.addEventListener('click', () => {
+  cfg.s('lang', cfg.g('lang').startsWith('he') ? 'en-US' : 'he-IL');
+  showMicLang();
+  if (recognition) { micWanted = false; recognition.stop(); }   // next MIC press uses the new language
+});
+showMicLang();
+
 $micMode.addEventListener('click', () => {
   micHoldMode = !micHoldMode;
   $micMode.textContent = micHoldMode ? 'HOLD' : 'AUTO';
@@ -1763,6 +1822,7 @@ document.getElementById('cancel').addEventListener('click', () => $ov.classList.
 document.getElementById('save').addEventListener('click', () => {
   cfg.s('elv',  document.getElementById('s-elv').value.trim().replace(/^pNInz6obpgDQGcFmaJgB$/, ''));
   cfg.s('lang', document.getElementById('s-lang').value);
+  showMicLang();
   $ov.classList.remove('open');
 });
 $ov.addEventListener('click', e => { if (e.target === $ov) $ov.classList.remove('open'); });

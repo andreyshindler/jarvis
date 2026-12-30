@@ -1252,6 +1252,8 @@ async def handle_ws(request):
                              'payload': {'type': 'hello-ok', 'protocol': 3, 'server': 'jarvis-claude'}})
             clients.add(ws)
             await flush_outbox(ws)
+        elif method == 'ping':  # the page checks a socket that may have died while it slept
+            await _send(ws, {'type': 'res', 'id': req_id, 'ok': True, 'payload': {'pong': True}})
         elif method == 'chat.send':
             if not connected:
                 await _send(ws, {'type': 'res', 'id': req_id, 'ok': False, 'error': 'Not connected'})
@@ -1281,6 +1283,13 @@ def make_app():
         yield
         await app['http'].close()
     app.cleanup_ctx.append(http_session)
+
+    async def close_sockets(app):
+        # On restart (every deploy), close the pages' sockets at once instead of letting them
+        # hang until the process is killed, so they reconnect to the new bridge right away.
+        for ws in list(clients):
+            await ws.close(code=aiohttp.WSCloseCode.SERVICE_RESTART, message=b'restarting')
+    app.on_shutdown.append(close_sockets)
 
     async def scheduler(app):
         task = asyncio.create_task(scheduler_loop())
