@@ -18,7 +18,7 @@ JARVIS bridge — sits between the browser (jarvis.html) and Claude Code.
 Requires: pip install aiohttp
 """
 
-import aiohttp, asyncio, base64, hashlib, json, logging, os, re, secrets, sqlite3, sys, time, uuid
+import aiohttp, asyncio, base64, glob, hashlib, json, logging, os, re, secrets, sqlite3, sys, time, uuid
 from aiohttp import web
 from xml.sax.saxutils import escape as xml_escape
 
@@ -38,6 +38,11 @@ PORT        = int(os.environ.get('JARVIS_PORT', '18788'))
 CLAUDE_BIN  = os.environ.get('CLAUDE_BIN', 'claude')
 CLAUDE_MODEL = os.environ.get('JARVIS_MODEL', '').strip()
 CLAUDE_TIMEOUT = int(os.environ.get('JARVIS_TIMEOUT', '600'))
+# Keep the claude process running between messages (saves the CLI start, ~1-3 s per message).
+CLAUDE_KEEPALIVE = os.environ.get('JARVIS_CLAUDE_KEEPALIVE', '1') != '0'
+# After this long without a message, the process is replaced by a fresh one in the background.
+CLAUDE_IDLE_SEC = int(os.environ.get('JARVIS_CLAUDE_IDLE_SEC', '1800'))
+WARM_SETTLE_SEC = float(os.environ.get('JARVIS_CLAUDE_SETTLE_SEC', '15'))
 SESSION_TTL = int(os.environ.get('JARVIS_SESSION_TTL_DAYS', '30')) * 86400
 UPLOAD_RETENTION = int(os.environ.get('JARVIS_UPLOAD_RETENTION_DAYS', '7')) * 86400
 COOKIE_SECURE = os.environ.get('JARVIS_COOKIE_SECURE', '1') != '0'
@@ -254,11 +259,25 @@ def agent_policy_args():
 
 
 class ClaudeAgent:
-    """Runs one Claude Code turn at a time against a single shared conversation."""
+    """One shared conversation with Claude Code, one turn at a time.
+
+    The `claude` process is kept running between messages (stream-json on stdin stays open),
+    and one is started ahead of time, so a message does not wait for the CLI to boot
+    (about 1-3 s). The process is replaced when the persona, the tool allowlist or the model
+    changes, after a failed or timed-out turn, on /new, and after JARVIS_CLAUDE_IDLE_SEC
+    without messages (it is started again in the background).
+    """
 
     def __init__(self):
         self.lock = asyncio.Lock()
         self.session_id = _read_json(CLAUDE_SESSION_FILE, {}).get('session_id')
+        self.proc = None
+        self.proc_sig = None
+        self.proc_resumed = False   # started with --resume (a failure may mean a bad session)
+        self.proc_turns = 0
+        self.stderr_tail = b''
+        self.idle_task = None
+        self.transcript_mtime = None  # after our last turn; a later change was made elsewhere
 
     def _save_session(self, sid):
         self.session_id = sid
@@ -283,37 +302,151 @@ class ClaudeAgent:
             cmd += ['--resume', self.session_id]
         return cmd
 
+    @staticmethod
+    def _policy_sig():
+        """Changes when anything the command line is built from changes."""
+        parts = [CLAUDE_MODEL]
+        for f in (PERSONA_FILE, PERMISSIONS_FILE):
+            try:
+                st = os.stat(f)
+                parts.append(f'{st.st_mtime_ns}:{st.st_size}')
+            except FileNotFoundError:
+                parts.append('-')
+        return '|'.join(parts)
+
+    def _transcript_mtime(self):
+        """Modification time of the conversation's transcript, or None."""
+        if not self.session_id or not re.fullmatch(r'[0-9A-Za-z-]{8,64}', self.session_id):
+            return None
+        base = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+        for f in glob.glob(os.path.join(base, 'projects', '*', self.session_id + '.jsonl')):
+            try:
+                return os.stat(f).st_mtime_ns
+            except OSError:
+                pass
+        return None
+
+    def _stale(self):
+        """True if the running process can't take the next message as it is."""
+        if not CLAUDE_KEEPALIVE or not self._alive() or self.proc_sig != self._policy_sig():
+            return True
+        # Someone continued the conversation elsewhere (tmux window 2, jarvis-claude): the
+        # running process doesn't have those turns, a resumed one will.
+        return self.transcript_mtime is not None and self._transcript_mtime() != self.transcript_mtime
+
+    def _alive(self):
+        return self.proc is not None and self.proc.returncode is None
+
+    async def _drain_stderr(self, proc):
+        try:
+            while True:
+                chunk = await proc.stderr.read(4096)
+                if not chunk:
+                    return
+                self.stderr_tail = (self.stderr_tail + chunk)[-4000:]
+        except Exception:  # pragma: no cover
+            pass
+
+    async def _start(self, resume=True):
+        await self._stop()
+        cmd = self._cmd(resume)
+        log.info('Starting Claude: %s', ' '.join(cmd))
+        self.stderr_tail = b''
+        self.proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=AGENT_DIR,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            limit=16 * 1024 * 1024)
+        self.proc_sig = self._policy_sig()
+        self.proc_resumed = bool(resume and self.session_id)
+        self.proc_turns = 0
+        self.transcript_mtime = None  # set after the first turn, or once a warmed process settles
+        asyncio.create_task(self._drain_stderr(self.proc))
+
+    async def _stop(self):
+        proc, self.proc = self.proc, None
+        if proc is None or proc.returncode is not None:
+            return
+        try:
+            proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except (asyncio.TimeoutError, Exception):
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    def _arm_idle(self):
+        if self.idle_task:
+            self.idle_task.cancel()
+        if CLAUDE_IDLE_SEC > 0:
+            self.idle_task = asyncio.create_task(self._idle_recycle())
+
+    async def _idle_recycle(self):
+        await asyncio.sleep(CLAUDE_IDLE_SEC)
+        async with self.lock:
+            if self._alive() and self.proc_turns:
+                log.info('Claude idle for %ds - starting a fresh process', CLAUDE_IDLE_SEC)
+                await self._warm_locked()
+
+    async def _warm_locked(self):
+        try:
+            await self._start(resume=True)
+        except Exception as e:
+            log.error('Could not start Claude ahead of time: %s', e)
+            self.proc = None
+            return
+        asyncio.create_task(self._note_settled(self.proc))
+
+    async def _note_settled(self, proc):
+        # A resumed process writes to the transcript while it starts. Once it has settled,
+        # remember the time, so a turn typed elsewhere before the next message is noticed.
+        await asyncio.sleep(WARM_SETTLE_SEC)
+        if self.proc is proc and self.proc_turns == 0 and not self.lock.locked():
+            self.transcript_mtime = self._transcript_mtime()
+
+    async def warm(self):
+        """Start a process ahead of the first message (called at bridge startup and after /new)."""
+        if not CLAUDE_KEEPALIVE:
+            return
+        async with self.lock:
+            if not self._alive():
+                await self._warm_locked()
+
+    async def new_conversation(self):
+        async with self.lock:
+            self.reset()
+            await self._stop()
+            if CLAUDE_KEEPALIVE:
+                await self._warm_locked()
+
     async def ask(self, text, images=(), on_progress=None):
         async with self.lock:
-            resumed = bool(self.session_id)
-            res = await self._run(text, images, on_progress, resume=True)
-            if res.get('error') and resumed and not res.get('got_result'):
-                # Stored session could not be resumed (deleted, corrupted) — start fresh once.
-                log.warning('Resume failed (%s) — starting a new conversation', res['error'])
+            res = await self._turn(text, images, on_progress)
+            if res.get('error') and res.get('resumed') and not res.get('got_result'):
+                # Stored session could not be resumed (deleted, corrupted) - start fresh once.
+                log.warning('Resume failed (%s) - starting a new conversation', res['error'])
                 self.reset()
-                res = await self._run(text, images, on_progress, resume=False)
+                await self._stop()
+                res = await self._turn(text, images, on_progress)
+            if CLAUDE_KEEPALIVE:
+                self._arm_idle()
             return res
 
-    async def _run(self, text, images, on_progress, resume):
+    async def _turn(self, text, images, on_progress):
+        if self._stale():
+            await self._start(resume=True)
+        proc = self.proc
+        resumed = self.proc_resumed and self.proc_turns == 0
+        reused = self.proc_turns > 0
+
         content = [{'type': 'image', 'source': {'type': 'base64', 'media_type': mt, 'data': b64}}
                    for mt, b64 in images]
         content.append({'type': 'text', 'text': text})
         line = json.dumps({'type': 'user', 'message': {'role': 'user', 'content': content}}) + '\n'
 
-        cmd = self._cmd(resume)
-        log.info('Running: %s', ' '.join(cmd))
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, cwd=AGENT_DIR,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            limit=16 * 1024 * 1024)
-        proc.stdin.write(line.encode())
-        await proc.stdin.drain()
-        proc.stdin.close()
-
         out = {'text': '', 'usage': {}, 'cost': None, 'error': None, 'got_result': False,
-               'devices_changed': False}
+               'devices_changed': False, 'resumed': resumed}
         texts = []
-        stderr_task = asyncio.create_task(proc.stderr.read())
+        started = time.monotonic()
 
         async def consume():
             async for raw in proc.stdout:
@@ -330,7 +463,7 @@ class ClaudeAgent:
                             texts.append(block['text'])
                         elif block.get('type') == 'tool_use':
                             desc = _describe_tool(block)
-                            chat_log(f'  ⚙ {desc}')
+                            chat_log(f'  \u2699 {desc}')
                             if _is_device_change(block):
                                 out['devices_changed'] = True
                             if on_progress:
@@ -343,23 +476,36 @@ class ClaudeAgent:
                         out['error'] = ev.get('result') or ev.get('subtype') or 'Claude Code error'
                     else:
                         out['text'] = (ev.get('result') or '').strip() or (texts[-1].strip() if texts else '')
-                    return  # one turn per process
+                    return
 
         try:
+            proc.stdin.write(line.encode())
+            await proc.stdin.drain()
+            if not CLAUDE_KEEPALIVE:
+                proc.stdin.close()
             await asyncio.wait_for(consume(), timeout=CLAUDE_TIMEOUT)
         except asyncio.TimeoutError:
             out['error'] = f'Timed out after {CLAUDE_TIMEOUT}s'
-        finally:
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=10)
-            except asyncio.TimeoutError:
+        except (BrokenPipeError, ConnectionResetError) as e:
+            out['error'] = f'Claude Code process closed ({e.__class__.__name__})'
+        self.proc_turns += 1
+        self.transcript_mtime = self._transcript_mtime()
+
+        if not out['got_result'] or out['error'] or not CLAUDE_KEEPALIVE:
+            # Unknown state (timeout, crash) or one-shot mode: this process is done.
+            if not out['got_result'] and proc.returncode is None:
                 proc.kill()
-                await proc.wait()
-        stderr = (await stderr_task).decode(errors='replace').strip()
-        if not out['got_result'] and not out['error']:
-            out['error'] = stderr[-500:] or f'Claude Code exited with code {proc.returncode}'
+            await self._stop()
+            if not out['got_result'] and not out['error']:
+                await asyncio.sleep(0.2)  # let the stderr drain catch up
+                out['error'] = self.stderr_tail.decode(errors='replace').strip()[-500:] \
+                    or f'Claude Code exited with code {proc.returncode}'
         if out['error']:
-            log.error('Claude error: %s | stderr: %s', out['error'], stderr[-500:])
+            log.error('Claude error: %s | stderr: %s', out['error'],
+                      self.stderr_tail.decode(errors='replace').strip()[-500:])
+        else:
+            log.info('Claude turn in %.1fs (%s process)', time.monotonic() - started,
+                     'reused' if reused else 'fresh')
         return out
 
 
@@ -809,7 +955,7 @@ def _chat_final(text, devices_changed=False):
 async def answer_chat(ws, req_id, message):
     message = (message or '').strip()
     if message.lower() in RESET_COMMANDS:
-        agent.reset()
+        await agent.new_conversation()
         chat_log('— new conversation —')
         await _send(ws, _chat_final('New conversation started.'))
         return
@@ -889,6 +1035,13 @@ def make_app():
         yield
         await app['http'].close()
     app.cleanup_ctx.append(http_client)
+
+    async def claude_process(app):
+        warm = asyncio.create_task(agent.warm())  # ready before the first message
+        yield
+        warm.cancel()
+        await agent._stop()
+    app.cleanup_ctx.append(claude_process)
     app.router.add_get('/health', handle_health)
     app.router.add_get('/page', handle_page)
     app.router.add_post('/login', handle_login)
