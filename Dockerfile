@@ -12,7 +12,7 @@ RUN apt-get update \
 
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
 
-RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir aiohttp==3.*
+RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir aiohttp==3.* 'edge-tts>=7.2,<8'
 ENV PATH="/opt/venv/bin:${PATH}"
 
 # Reuse the image's uid-1000 "node" user as "jarvis" so bind-mounted ./data matches the VPS user.

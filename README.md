@@ -1,6 +1,6 @@
 # JARVIS
 
-A personal voice/text assistant in the browser (Hebrew + English, ElevenLabs voice, camera
+A personal voice/text assistant in the browser (Hebrew + English, free Edge neural voices with optional ElevenLabs, camera
 snapshots, Tuya smart home, usage history). Its brain is **Claude Code** running headless
 in a Docker container, with **tmux** inside so you can watch it live and jump into the same
 conversation from a terminal.
