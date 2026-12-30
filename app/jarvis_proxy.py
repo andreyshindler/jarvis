@@ -43,6 +43,11 @@ CLAUDE_KEEPALIVE = os.environ.get('JARVIS_CLAUDE_KEEPALIVE', '1') != '0'
 # After this long without a message, the process is replaced by a fresh one in the background.
 CLAUDE_IDLE_SEC = int(os.environ.get('JARVIS_CLAUDE_IDLE_SEC', '1800'))
 WARM_SETTLE_SEC = float(os.environ.get('JARVIS_CLAUDE_SETTLE_SEC', '15'))
+# Send the reply to the page word by word while Claude writes it, so speech starts after the
+# first sentence instead of after the whole reply (0 = send it only when complete).
+CLAUDE_STREAM = os.environ.get('JARVIS_STREAM', '1') != '0'
+TELEGRAM_URL = os.environ.get('JARVIS_TELEGRAM_URL', 'https://api.telegram.org').rstrip('/')
+SCHEDULE_TICK_SEC = float(os.environ.get('JARVIS_SCHEDULE_TICK_SEC', '15'))
 SESSION_TTL = int(os.environ.get('JARVIS_SESSION_TTL_DAYS', '30')) * 86400
 UPLOAD_RETENTION = int(os.environ.get('JARVIS_UPLOAD_RETENTION_DAYS', '7')) * 86400
 COOKIE_SECURE = os.environ.get('JARVIS_COOKIE_SECURE', '1') != '0'
@@ -69,11 +74,18 @@ EDGE_RATE = os.environ.get('JARVIS_EDGE_RATE', '+0%').strip()
 # If a request has not finished after this many seconds, an identical one is started and
 # whichever finishes first wins (0 = off).
 EDGE_HEDGE_SEC = float(os.environ.get('JARVIS_EDGE_HEDGE_SEC', '1.5'))
+# Azure's free tier (F0) gives 500k characters a month. The bridge counts what it sends, warns at
+# 80% and 95%, and stops asking Azure once the count reaches the limit (Edge speaks instead).
+# 0 = don't count against a limit.
+AZURE_MONTHLY_CHARS = int(os.environ.get('JARVIS_AZURE_MONTHLY_CHARS', '500000'))
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(HTML_FILE)), 'icons')
 
 AUTH_FILE     = os.path.join(DATA_DIR, 'jarvis-auth.json')
 SESSIONS_FILE = os.path.join(DATA_DIR, 'sessions.json')
 CLAUDE_SESSION_FILE = os.path.join(DATA_DIR, 'claude-session.json')
 APIKEYS_FILE  = os.path.join(DATA_DIR, 'apikeys.json')
+USAGE_FILE    = os.path.join(DATA_DIR, 'tts-usage.json')
+OUTBOX_FILE   = os.path.join(DATA_DIR, 'outbox.json')
 DB_FILE       = os.path.join(DATA_DIR, 'jarvis.db')
 UPLOAD_DIR    = os.path.join(DATA_DIR, 'uploads')
 LOG_DIR       = os.path.join(DATA_DIR, 'logs')
@@ -96,6 +108,11 @@ try:
 except Exception as e:  # pragma: no cover
     tuya = None
     log.warning('Tuya module unavailable: %s', e)
+try:
+    import schedule  # agent/tools/schedule.py
+except Exception as e:  # pragma: no cover
+    schedule = None
+    log.warning('Scheduler unavailable: %s', e)
 
 
 # ── Small helpers ─────────────────────────────────────────────────────────────
@@ -298,6 +315,8 @@ class ClaudeAgent:
         cmd += agent_policy_args()
         if CLAUDE_MODEL:
             cmd += ['--model', CLAUDE_MODEL]
+        if CLAUDE_STREAM:
+            cmd += ['--include-partial-messages']
         if resume and self.session_id:
             cmd += ['--resume', self.session_id]
         return cmd
@@ -328,6 +347,12 @@ class ClaudeAgent:
 
     def _stale(self):
         """True if the running process can't take the next message as it is."""
+        stored = _read_json(CLAUDE_SESSION_FILE, {}).get('session_id')
+        if stored != self.session_id:
+            # Changed outside the bridge (`./scripts/jarvis.sh new-chat` deletes the file).
+            log.info('Conversation changed on disk (%s -> %s)', self.session_id, stored)
+            self.session_id = stored
+            return True
         if not CLAUDE_KEEPALIVE or not self._alive() or self.proc_sig != self._policy_sig():
             return True
         # Someone continued the conversation elsewhere (tmux window 2, jarvis-claude): the
@@ -418,20 +443,20 @@ class ClaudeAgent:
             if CLAUDE_KEEPALIVE:
                 await self._warm_locked()
 
-    async def ask(self, text, images=(), on_progress=None):
+    async def ask(self, text, images=(), on_progress=None, on_delta=None):
         async with self.lock:
-            res = await self._turn(text, images, on_progress)
+            res = await self._turn(text, images, on_progress, on_delta)
             if res.get('error') and res.get('resumed') and not res.get('got_result'):
                 # Stored session could not be resumed (deleted, corrupted) - start fresh once.
                 log.warning('Resume failed (%s) - starting a new conversation', res['error'])
                 self.reset()
                 await self._stop()
-                res = await self._turn(text, images, on_progress)
+                res = await self._turn(text, images, on_progress, on_delta)
             if CLAUDE_KEEPALIVE:
                 self._arm_idle()
             return res
 
-    async def _turn(self, text, images, on_progress):
+    async def _turn(self, text, images, on_progress, on_delta=None):
         if self._stale():
             await self._start(resume=True)
         proc = self.proc
@@ -447,8 +472,10 @@ class ClaudeAgent:
                'devices_changed': False, 'resumed': resumed}
         texts = []
         started = time.monotonic()
+        text_block = 0   # counts text blocks across the turn (text, tool call, text, ...)
 
         async def consume():
+            nonlocal text_block
             async for raw in proc.stdout:
                 try:
                     ev = json.loads(raw)
@@ -457,6 +484,15 @@ class ClaudeAgent:
                 t = ev.get('type')
                 if ev.get('session_id') and t in ('system', 'result'):
                     self._save_session(ev['session_id'])
+                if t == 'stream_event':
+                    se = ev.get('event') or {}
+                    if se.get('type') == 'content_block_start' and \
+                            (se.get('content_block') or {}).get('type') == 'text':
+                        text_block += 1
+                    elif se.get('type') == 'content_block_delta' and \
+                            (se.get('delta') or {}).get('type') == 'text_delta' and on_delta:
+                        await on_delta(se['delta'].get('text') or '', text_block)
+                    continue
                 if t == 'assistant':
                     for block in ev.get('message', {}).get('content', []) or []:
                         if block.get('type') == 'text' and block.get('text'):
@@ -488,6 +524,9 @@ class ClaudeAgent:
             out['error'] = f'Timed out after {CLAUDE_TIMEOUT}s'
         except (BrokenPipeError, ConnectionResetError) as e:
             out['error'] = f'Claude Code process closed ({e.__class__.__name__})'
+        except Exception as e:  # a bug here must not leave the page waiting
+            log.exception('Turn failed')
+            out['error'] = f'Bridge error: {e.__class__.__name__}'
         self.proc_turns += 1
         self.transcript_mtime = self._transcript_mtime()
 
@@ -604,6 +643,42 @@ async def handle_page(request):
                                                  'Content-Type': 'text/html; charset=utf-8'})
 
 
+async def handle_session(request):
+    """Lets the page (or the home-screen app, which starts with empty sessionStorage) pick up
+    the login from its 30-day HttpOnly cookie instead of asking for the password again."""
+    token = request.cookies.get(COOKIE_NAME, '')
+    if not session_valid(token):
+        return unauthorized()
+    return web.json_response({'token': token})
+
+
+MANIFEST = {
+    'name': 'J.A.R.V.I.S', 'short_name': 'JARVIS', 'id': '/jarvis', 'start_url': '/jarvis',
+    'scope': '/jarvis', 'display': 'standalone', 'orientation': 'any',
+    'background_color': '#050810', 'theme_color': '#050810',
+    'icons': [
+        {'src': '/jarvis-api/icons/icon-192.png', 'sizes': '192x192', 'type': 'image/png', 'purpose': 'any'},
+        {'src': '/jarvis-api/icons/icon-512.png', 'sizes': '512x512', 'type': 'image/png', 'purpose': 'any'},
+        {'src': '/jarvis-api/icons/icon-maskable-512.png', 'sizes': '512x512', 'type': 'image/png', 'purpose': 'maskable'},
+    ],
+}
+
+
+async def handle_manifest(request):
+    return web.json_response(MANIFEST, content_type='application/manifest+json',
+                             headers={'Cache-Control': 'max-age=3600'})
+
+
+async def handle_icon(request):
+    name = request.match_info['name']
+    if not re.fullmatch(r'icon-[a-z0-9-]+\.png', name):
+        raise web.HTTPNotFound()
+    path = os.path.join(ICON_DIR, name)
+    if not os.path.isfile(path):
+        raise web.HTTPNotFound()
+    return web.FileResponse(path, headers={'Cache-Control': 'max-age=86400'})
+
+
 async def handle_login(request):
     ip = client_ip(request)
     if too_many_failures(ip):
@@ -653,6 +728,8 @@ async def handle_config(request):
     return web.json_response({
         'tts_available':    _tts_any_available(),
         'elevenlabs_voice': keys.get('elevenlabs_voice', 'pNInz6obpgDQGcFmaJgB'),
+        'azure_usage': ({'month': azure_usage()['month'], 'chars': azure_usage()['azure_chars'],
+                         'limit': AZURE_MONTHLY_CHARS} if _azure_keys()[0] else None),
     })
 
 
@@ -660,6 +737,37 @@ _VOICE_ID_RE = re.compile(r'^[A-Za-z0-9]{1,64}$')
 _MODEL_ID_RE = re.compile(r'^[a-z0-9_]{1,64}$')
 TTS_MAX_CHARS = 5000
 _HEBREW_RE = re.compile(r'[\u0590-\u05FF]')
+
+
+def _usage_month():
+    return time.strftime('%Y-%m', time.gmtime())
+
+
+def azure_usage():
+    d = _read_json(USAGE_FILE, {})
+    if d.get('month') != _usage_month():
+        d = {'month': _usage_month(), 'azure_chars': 0, 'warned': 0}
+    return d
+
+
+def _azure_over_limit():
+    return AZURE_MONTHLY_CHARS > 0 and azure_usage()['azure_chars'] >= AZURE_MONTHLY_CHARS
+
+
+async def _count_azure(chars):
+    d = azure_usage()
+    d['azure_chars'] += chars
+    pct = 100 * d['azure_chars'] / AZURE_MONTHLY_CHARS if AZURE_MONTHLY_CHARS > 0 else 0
+    level = max([t for t in (80, 95, 100) if pct >= t], default=0)
+    warn = level > d.get('warned', 0)
+    if warn:
+        d['warned'] = level
+    _write_json_private(USAGE_FILE, d)
+    if warn:
+        msg = (f"Azure voice: {d['azure_chars']:,} of {AZURE_MONTHLY_CHARS:,} free characters used this month ({level}%)."
+               + (' Switching to the slower free voice until next month.' if level >= 100 else ''))
+        log.warning(msg)
+        await notify_owner(msg, kind='notice')
 
 
 def _azure_keys():
@@ -670,7 +778,7 @@ def _azure_keys():
 
 def _engine_available(engine):
     if engine == 'azure':
-        return _azure_keys()[0] is not None
+        return _azure_keys()[0] is not None and not _azure_over_limit()
     if engine == 'edge':
         return edge_tts is not None
     if engine == 'elevenlabs':
@@ -715,6 +823,7 @@ async def azure_speak(http, text, hebrew):
         if r.status != 200 or not audio:
             raise RuntimeError(f'Azure TTS HTTP {r.status}: {audio[:200]!r}')
     log.info('TTS ok: azure voice=%s chars=%d in %.1fs', voice, len(text), time.monotonic() - t0)
+    await _count_azure(len(spoken))
     return {'audio_base64': base64.b64encode(audio).decode(), 'alignment': None}
 
 
@@ -936,6 +1045,126 @@ async def handle_db_queries(request):
 RESET_COMMANDS = {'/new', '/reset', 'new conversation'}
 
 
+# ── Owner notifications (reminders, warnings) ──────────────────────────────────
+# Chat replies go only to the WebSocket that asked. Things nobody asked for at that moment
+# (reminders, scheduled tasks, quota warnings) go to every connected page, and are kept in
+# the outbox when no page is open, to be shown on the next connect.
+
+clients = set()          # connected, authenticated WebSockets
+OUTBOX_MAX_AGE = 24 * 3600
+
+
+def _outbox_add(item):
+    box = [x for x in _read_json(OUTBOX_FILE, []) if time.time() - x.get('ts', 0) < OUTBOX_MAX_AGE]
+    box.append(item)
+    _write_json_private(OUTBOX_FILE, box[-50:])
+
+
+async def notify_owner(text, kind='notice', speak=False, devices_changed=False):
+    """kind: 'notice' (system line) or 'reminder'/'task' (spoken Jarvis message)."""
+    item = {'ts': time.time(), 'kind': kind, 'text': text, 'speak': speak,
+            'devicesChanged': devices_changed}
+    delivered = 0
+    for ws in list(clients):
+        if await _send_notice(ws, item):
+            delivered += 1
+    if not delivered:
+        _outbox_add(item)
+    chat_log(f'{kind.upper()}: {text}' + ('' if delivered else ' (no page open - kept for later)'))
+    await telegram_send(text, kind)
+    return delivered
+
+
+async def _send_notice(ws, item, late=False):
+    payload = {'kind': item['kind'], 'text': item['text'], 'speak': item.get('speak', False),
+               'ts': int(item['ts'] * 1000), 'late': late}
+    if item.get('devicesChanged'):
+        payload['devicesChanged'] = True
+    try:
+        await _send(ws, {'type': 'event', 'event': 'jarvis.notify', 'payload': payload})
+        return not ws.closed
+    except Exception:
+        return False
+
+
+async def flush_outbox(ws):
+    box = _read_json(OUTBOX_FILE, [])
+    if not box:
+        return
+    _write_json_private(OUTBOX_FILE, [])
+    for item in box:
+        if time.time() - item.get('ts', 0) < OUTBOX_MAX_AGE:
+            await _send_notice(ws, item, late=True)
+
+
+def _telegram_keys():
+    keys = _read_json(APIKEYS_FILE, {}) or {}
+    token, chat = str(keys.get('telegram_bot_token') or ''), str(keys.get('telegram_chat_id') or '')
+    if re.fullmatch(r'\d{5,15}:[A-Za-z0-9_-]{30,64}', token) and re.fullmatch(r'-?\d{1,20}', chat):
+        return token, chat
+    return None, None
+
+
+http_client = None   # aiohttp session, set when the app starts
+
+
+async def telegram_send(text, kind):
+    """Also sends reminders, scheduled-task results and warnings to the owner's Telegram
+    (bot token + chat id saved with ./scripts/jarvis.sh telegram)."""
+    token, chat = _telegram_keys()
+    if not token or http_client is None:
+        return False
+    icon = {'reminder': '\u23f0', 'task': '\U0001f916', 'notice': '\u2139\ufe0f'}.get(kind, '')
+    try:
+        async with http_client.post(f'{TELEGRAM_URL}/bot{token}/sendMessage',
+                                    json={'chat_id': chat, 'text': f'{icon} {text}'.strip()[:4000]},
+                                    timeout=aiohttp.ClientTimeout(total=15)) as r:
+            if r.status != 200:
+                log.error('Telegram send failed: HTTP %s', r.status)  # never log the token
+                return False
+        return True
+    except Exception as e:
+        log.error('Telegram send failed: %s', e.__class__.__name__)
+        return False
+
+
+# ── Scheduled reminders and tasks ──────────────────────────────────────────────
+# Claude adds them with tools/schedule.py (allowlisted); the bridge checks every few seconds
+# and delivers what is due: a reminder is said as written, a task is run as a message to
+# Claude and its reply is said.
+
+async def scheduler_loop():
+    if schedule is None:
+        return
+    while True:
+        await asyncio.sleep(SCHEDULE_TICK_SEC)
+        try:
+            due = await asyncio.to_thread(schedule.take_due)
+        except Exception as e:
+            log.error('Scheduler: %s', e)
+            continue
+        for item in due:
+            asyncio.create_task(run_scheduled(item))
+
+
+async def run_scheduled(item):
+    text = item.get('text', '')
+    log.info('Scheduled %s %s: %s', item.get('kind'), item.get('id'), text[:80])
+    if item.get('kind') == 'task':
+        when = schedule.now_local().strftime('%A %Y-%m-%d %H:%M')
+        res = await agent.ask(f'[Scheduled task, {when}. The owner set this up earlier; '
+                              f'do it now and reply with what they should hear.] {text}')
+        if res['error']:
+            await notify_owner(f'Scheduled task failed: {friendly_error(res["error"])}', kind='notice')
+            return
+        reply = res['text'] or '(no reply)'
+        chat_log(f'TASK: {text}')
+        await db_log_query(f'[scheduled] {text}', reply, None, (res['usage'] or {}).get('output_tokens'), res['cost'])
+        await notify_owner(reply, kind='task', speak=True, devices_changed=res.get('devices_changed'))
+    else:
+        await notify_owner(text, kind='reminder', speak=True)
+
+
 async def _send(ws, obj):
     if not ws.closed:
         try:
@@ -966,7 +1195,11 @@ async def answer_chat(ws, req_id, message):
     async def progress(desc, label):
         await _send(ws, {'type': 'event', 'event': 'jarvis.status', 'payload': {'message': desc, 'label': label}})
 
-    res = await agent.ask(text, images, on_progress=progress)
+    async def delta(chunk, block):
+        if chunk:
+            await _send(ws, {'type': 'event', 'event': 'jarvis.delta', 'payload': {'text': chunk, 'block': block}})
+
+    res = await agent.ask(text, images, on_progress=progress, on_delta=delta)
     if res['error']:
         msg = friendly_error(res['error'])
         chat_log(f'ERROR: {msg}')
@@ -980,6 +1213,15 @@ async def answer_chat(ws, req_id, message):
         + (usage.get('cache_creation_input_tokens') or 0)
     await db_log_query(message, reply, in_tok or None, usage.get('output_tokens'), res['cost'])
     await _send(ws, _chat_final(reply, res.get('devices_changed')))
+
+
+async def answer_chat_safe(ws, req_id, message):
+    try:
+        await answer_chat(ws, req_id, message)
+    except Exception:
+        log.exception('Reply failed')
+        await _send(ws, {'type': 'event', 'event': 'jarvis.error',
+                         'payload': {'message': 'Something went wrong on the server. Please try again.'}})
 
 
 async def handle_ws(request):
@@ -1008,17 +1250,20 @@ async def handle_ws(request):
             connected = True
             await _send(ws, {'type': 'res', 'id': req_id, 'ok': True,
                              'payload': {'type': 'hello-ok', 'protocol': 3, 'server': 'jarvis-claude'}})
+            clients.add(ws)
+            await flush_outbox(ws)
         elif method == 'chat.send':
             if not connected:
                 await _send(ws, {'type': 'res', 'id': req_id, 'ok': False, 'error': 'Not connected'})
                 continue
             await _send(ws, {'type': 'res', 'id': req_id, 'ok': True, 'payload': {'status': 'accepted'}})
-            t = asyncio.create_task(answer_chat(ws, req_id, obj.get('params', {}).get('message', '')))
+            t = asyncio.create_task(answer_chat_safe(ws, req_id, obj.get('params', {}).get('message', '')))
             tasks.add(t)
             t.add_done_callback(tasks.discard)
         elif obj.get('type') == 'req':
             await _send(ws, {'type': 'res', 'id': req_id, 'ok': False, 'error': f'Unsupported method: {method}'})
 
+    clients.discard(ws)
     log.info('WS closed (%d replies still running — they will be logged)', len(tasks))
     return ws
 
@@ -1030,11 +1275,18 @@ def make_app():
     prune_uploads()
     app = web.Application(client_max_size=4 * 1024 * 1024)
 
-    async def http_client(app):
-        app['http'] = aiohttp.ClientSession()
+    async def http_session(app):
+        global http_client
+        app['http'] = http_client = aiohttp.ClientSession()
         yield
         await app['http'].close()
-    app.cleanup_ctx.append(http_client)
+    app.cleanup_ctx.append(http_session)
+
+    async def scheduler(app):
+        task = asyncio.create_task(scheduler_loop())
+        yield
+        task.cancel()
+    app.cleanup_ctx.append(scheduler)
 
     async def claude_process(app):
         warm = asyncio.create_task(agent.warm())  # ready before the first message
@@ -1045,6 +1297,9 @@ def make_app():
     app.router.add_get('/health', handle_health)
     app.router.add_get('/page', handle_page)
     app.router.add_post('/login', handle_login)
+    app.router.add_get('/session', handle_session)
+    app.router.add_get('/manifest.webmanifest', handle_manifest)
+    app.router.add_get('/icons/{name}', handle_icon)
     app.router.add_post('/logout', handle_logout)
     app.router.add_get('/config', handle_config)
     app.router.add_post('/tts', handle_tts)

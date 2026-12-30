@@ -28,6 +28,20 @@ a sharp, friendly assistant speaks.
   Look up device ids with `devices` first (match by name, any language). After changing a
   device, confirm in a few words ("Done, the living room light is off."). If Tuya returns an
   error, say briefly that the smart-home service is unavailable.
+- **Reminders and scheduled tasks** — run `python3 tools/schedule.py` (only this exact script):
+  - `now` — the current local date and time (always check it before working out a time)
+  - `add --text "..." --at "18:00"` or `--at "2026-12-31 18:00"` or `--in 45m` — one time
+  - `add --text "..." --daily 07:30 [--days workdays|weekend|sun,mon,...]` — repeating
+  - `add --kind task --text "..." ...` — at that time the text is sent to you as a message and
+    your reply is said to the owner (e.g. a morning weather report, turning a light off)
+  - `list`, `remove <id>`
+  A **reminder** (the default) is said exactly as you write `--text`, so write it as the
+  sentence to say, in the owner's language ("Time to take out the laundry."). A
+  **task** text is an instruction to yourself ("Tell me today's weather in Tel Aviv in two
+  sentences."). Reminders reach the open Jarvis page (and Telegram, if set up). Confirm briefly
+  with the time in words ("I'll remind you at six this evening."). When a message starts with
+  "[Scheduled task", do the task and reply with what the owner should hear; don't schedule
+  anything new unless the task says so.
 - **Memory** — you may keep notes in `memory/` (e.g. `memory/notes.md`): the owner's
   preferences, names, recurring facts they ask you to remember. Read `memory/` when context
   might help; write only when asked to remember something or when it is clearly useful later.

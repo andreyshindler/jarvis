@@ -7,7 +7,7 @@ ARG GID=1000
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      python3 python3-venv tmux tini ca-certificates curl git less procps ripgrep \
+      python3 python3-venv tmux tini ca-certificates curl git less procps ripgrep tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
@@ -35,7 +35,8 @@ ENV JARVIS_DATA=/data \
     CLAUDE_CONFIG_DIR=/home/jarvis/.claude \
     DISABLE_AUTOUPDATER=1 \
     TERM=xterm-256color \
-    LANG=C.UTF-8
+    LANG=C.UTF-8 \
+    TZ=Asia/Jerusalem
 
 EXPOSE 18788
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \

@@ -6,6 +6,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#050810">
+  <meta name="apple-mobile-web-app-title" content="JARVIS">
+  <link rel="manifest" href="/jarvis-api/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="/jarvis-api/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/jarvis-api/icons/icon-180.png">
   <title>J.A.R.V.I.S</title>
   <style>
     :root {
@@ -200,6 +205,7 @@
     .ts { color: var(--text-dim); font-size: .7rem; margin-right: 8px; }
     .who-user { color: #4a9eff; letter-spacing: .05em; }
     .who-ai   { color: var(--accent); letter-spacing: .05em; }
+    .who-tag  { color: var(--warn); letter-spacing: .05em; margin-left: 8px; font-size: .9em; }
     .msg-body {
       color: var(--text-hi); white-space: pre-wrap;
       word-break: break-word; padding-left: 2px;
@@ -637,7 +643,12 @@
       </select>
       <div class="hint">Language used by the microphone for speech-to-text.</div>
     </div>
+    <div class="f" id="s-usage-f" style="display:none">
+      <label>Azure voice this month</label>
+      <div class="hint" id="s-usage"></div>
+    </div>
     <div class="acts">
+      <button id="logout" style="margin-right:auto">LOG OUT</button>
       <button id="cancel">CANCEL</button>
       <button id="save">SAVE</button>
     </div>
@@ -654,7 +665,7 @@ const cfg = {
 };
 
 // From the server: whether TTS is configured + default voice. The ElevenLabs key never reaches the browser.
-const srvKeys = { tts: false, elv: '' };
+const srvKeys = { tts: false, elv: '', azure: null };
 
 async function fetchServerConfig() {
   try {
@@ -663,6 +674,7 @@ async function fetchServerConfig() {
     const data = await r.json();
     srvKeys.tts = !!data.tts_available;
     if (data.elevenlabs_voice) srvKeys.elv = data.elevenlabs_voice;
+    srvKeys.azure = data.azure_usage || null;
   } catch (_) {}
 }
 
@@ -998,14 +1010,31 @@ async function handle(m) {
       setTypingLabel(m.payload?.label);
       return;
     }
+    if (m.event === 'jarvis.delta') {
+      streamDelta(m.payload?.text || '', m.payload?.block || 0);
+      return;
+    }
+    if (m.event === 'jarvis.notify') {
+      showNotify(m.payload || {});
+      return;
+    }
     if (m.event === 'jarvis.error') {
       removeTyping();
+      stream = null;
       pending = {};
       addSys('⚠ ' + (m.payload?.message || 'Error'));
       return;
     }
     if (m.event === 'chat' && m.payload?.state === 'final' && m.payload?.message?.role === 'assistant') {
       let text = extractText(m);
+      if (stream && stream.full.trim()) {
+        // Already shown / being said while it was written: speak what is left.
+        removeTyping();
+        streamFinish();
+        if (m.payload?.jarvis?.devicesChanged) { showToast('Device updated'); if (shOpen) loadShDevices(); }
+        return;
+      }
+      stream = null;
       if (text) {
         const hadTuya = /\[TUYA:[^\]]+\]/.test(text) || !!m.payload?.jarvis?.devicesChanged;
         text = text.replace(/\[TUYA:[^\]]+\]/g, '').trim();
@@ -1392,6 +1421,88 @@ function speak(text, bubbleEl) {
   });
 }
 
+// ── Replies streamed while Claude writes them ────────────────────────────────
+// The bridge sends `jarvis.delta` events with the reply's text as it is written. Finished
+// sentences go to TTS right away (the first sentence alone, then chunks of roughly doubling
+// size, as in ttsChunks), so speech starts long before the reply is complete. Without a voice the
+// text is shown as it arrives. The `chat` final event then only closes the reply.
+let stream = null;   // { bubble, bodyEl, full, pending, block, voice, chunks, queued }
+
+function streamDelta(text, block) {
+  if (!stream) {
+    const bubble = addBubble('ai', '');
+    if (typingEl) $scroll.insertBefore(bubble, typingEl);   // typing dots stay below until done
+    stream = { bubble, bodyEl: bubble.querySelector('.msg-body'), full: '', pending: '', block,
+               voice: !muted && srvKeys.tts, chunks: 0, queued: 0 };
+  }
+  if (block !== stream.block) {            // new paragraph after a tool call
+    stream.block = block;
+    if (stream.full) { stream.full += '\n'; stream.pending += '\n'; }
+  }
+  stream.full += text;
+  stream.pending += text;
+  if (stream.voice) streamFlush(false);
+  else { stream.bodyEl.textContent = stream.full.replace(/\[TUYA:[^\]]+\]/g, ''); scrollBot(); }
+}
+
+function streamFlush(final) {
+  const s = stream;
+  if (final) {
+    const rest = s.pending; s.pending = '';
+    const parts = rest.length > 1000 ? ttsChunks(rest) : [rest];
+    parts.forEach(streamSpeak);
+    return;
+  }
+  if (s.chunks >= TTS_MAX_CHUNKS - 1) return;    // the rest goes in one piece at the end
+  let last = -1;
+  const re = /[.!?…](?=\s)|\n/g;
+  for (let m; (m = re.exec(s.pending));) last = m.index + 1;
+  if (last < 0) return;
+  const ready = s.pending.slice(0, last);
+  const need = s.chunks === 0 ? 12 : Math.max(60, s.queued);   // start talking as soon as possible
+  if (ready.trim().length < need) return;
+  s.pending = s.pending.slice(last);
+  streamSpeak(ready);
+}
+
+function streamSpeak(text) {
+  const clean = stripMarkdown(text.replace(/\[TUYA:[^\]]+\]/g, ''));
+  if (!clean) return;
+  const s = stream;
+  s.chunks++; s.queued += clean.length;
+  const job = fetchTts(clean);              // requested now, played in order
+  const bodyEl = s.bodyEl;
+  audioQ = audioQ.then(async () => {
+    let played = false;
+    try { played = await playTts(await job, clean, bodyEl); }
+    catch (e) { dbg('i', 'TTS: ' + e.message); stopViz(); }
+    if (!played) appendWords(bodyEl, clean);
+  });
+}
+
+function streamFinish() {
+  const s = stream; stream = null;
+  if (!s) return;
+  if (s.voice) {
+    stream = s; streamFlush(true); stream = null;
+    audioQ = audioQ.then(() => setCircle('', 'ONLINE'));
+  } else {
+    s.bodyEl.textContent = s.full.replace(/\[TUYA:[^\]]+\]/g, '').trim();
+  }
+}
+
+// Reminders, scheduled-task results and server notices (sent to every open page).
+function showNotify(p) {
+  if (p.kind === 'notice') { addSys(p.text || ''); return; }
+  const bubble = addBubble('ai', '');
+  const when = p.late && p.ts ? ' · ' + new Date(p.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  bubble.querySelector('.msg-hdr').insertAdjacentHTML('beforeend',
+    `<span class="who-tag">${p.kind === 'reminder' ? '⏰ REMINDER' : '⏱ SCHEDULED'}${esc(when)}</span>`);
+  if (p.speak && !p.late) speak(p.text || '', bubble);
+  else bubble.querySelector('.msg-body').textContent = p.text || '';
+  if (p.devicesChanged) { showToast('Device updated'); if (shOpen) loadShDevices(); }
+}
+
 // ── Debug ─────────────────────────────────────────────────────────────────────
 function dbg(dir, text) {
   const d = document.createElement('div');
@@ -1515,6 +1626,7 @@ $mic.addEventListener('click', () => {
 // ── Header buttons ────────────────────────────────────────────────────────────
 $stop.addEventListener('click', () => {
   removeTyping();
+  stream = null;
   pending = {};
   audioQ = Promise.resolve();
   if (ws) {
@@ -1629,6 +1741,22 @@ $bset.addEventListener('click', () => {
   document.getElementById('s-elv').value  = cfg.g('elv');
   document.getElementById('s-lang').value = cfg.g('lang');
   $ov.classList.add('open');
+  fetchServerConfig().then(() => {
+    const u = srvKeys.azure;
+    document.getElementById('s-usage-f').style.display = u ? '' : 'none';
+    if (u) {
+      const pct = u.limit ? Math.round(100 * u.chars / u.limit) : 0;
+      document.getElementById('s-usage').textContent =
+        `${u.chars.toLocaleString()}${u.limit ? ' of ' + u.limit.toLocaleString() : ''} characters (${pct}%) in ${u.month}.`
+        + (u.limit && u.chars >= u.limit ? ' Limit reached: using the free Edge voice until next month.' : '');
+    }
+  });
+});
+
+document.getElementById('logout').addEventListener('click', async () => {
+  try { await fetch(`/jarvis-api/logout?session=${encodeURIComponent(sessionTk)}`, { method: 'POST' }); } catch (_) {}
+  sessionStorage.removeItem('j_session');
+  location.reload();
 });
 
 document.getElementById('cancel').addEventListener('click', () => $ov.classList.remove('open'));
@@ -1686,6 +1814,15 @@ $dbOv.addEventListener('click', e => { if (e.target === $dbOv) { $dbOv.classList
 if (localStorage.getItem('j_elv') === 'pNInz6obpgDQGcFmaJgB') localStorage.removeItem('j_elv');
 if (muted) { $bmute.classList.add('muted'); $bmute.textContent = 'UNMUTE'; }
 if (sessionTk) { $loginSc.classList.add('hidden'); fetchServerConfig().then(connect); }
+else {
+  fetch('/jarvis-api/session').then(r => r.ok ? r.json() : null).then(d => {
+    if (!d?.token || sessionTk) return;
+    sessionTk = d.token;
+    sessionStorage.setItem('j_session', d.token);
+    $loginSc.classList.add('hidden');
+    fetchServerConfig().then(connect);
+  }).catch(() => {});
+}
 </script>
 </body>
 </html>
