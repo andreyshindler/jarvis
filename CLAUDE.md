@@ -24,14 +24,16 @@ browser (app/jarvis.html) ──HTTPS/WSS──> nginx ──> container "jarvis
   - [tools/tuya.py](agent/tools/tuya.py) — Tuya CLI Claude may run; also imported by the bridge
   - `memory/` — Jarvis's own notes (bind-mounted from `./memory` on the host)
 - **[Dockerfile](Dockerfile)**, **[docker-compose.yml](docker-compose.yml)**, **[docker/](docker/)** — image, tmux layout ([start.sh](docker/start.sh)), [jarvis-claude](docker/jarvis-claude).
-- **[scripts/jarvis.sh](scripts/jarvis.sh)** — host helper: `up | down | attach | login | passwd | logs | status | shell | update | new-chat`.
+- **[scripts/jarvis.sh](scripts/jarvis.sh)** — host helper: `up | down | attach | login | passwd | logs | status | shell | update | new-chat | autoupdate on|off|status`.
+- **[scripts/auto-update.sh](scripts/auto-update.sh)** — cron job (every minute): fast-forwards to `origin/main` and rebuilds when it changed; won't retry a commit that failed. Pull-based, so no inbound port or SSH key in GitHub. **Merging to main deploys.**
 - **[nginx-jarvis.conf](nginx-jarvis.conf)** — location blocks for the VPS `server {}`.
 
 ## Deployment (VPS: srv1515969.hstgr.cloud, user: komodo, repo at ~/jarvis)
 
 ```bash
-# Ship a change (code is baked into the image)
-git push   # from your PC
+# Ship a change: push/merge to main. With auto-update on (./scripts/jarvis.sh autoupdate on),
+# the VPS checks GitHub every minute and runs `docker compose up -d --build` on new commits.
+# Log: ~/jarvis/data/logs/auto-update.log. Manual fallback:
 ssh komodo@srv1515969.hstgr.cloud 'cd ~/jarvis && ./scripts/jarvis.sh update'
 
 # Watch it live (tmux: 0 bridge, 1 chat transcript, 2 claude shell; Ctrl-b d to detach)

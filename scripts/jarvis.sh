@@ -11,6 +11,7 @@
 #   ./scripts/jarvis.sh shell       bash inside the container
 #   ./scripts/jarvis.sh update      git pull + up
 #   ./scripts/jarvis.sh new-chat    start a fresh Claude conversation
+#   ./scripts/jarvis.sh autoupdate on|off|status   deploy automatically when main changes (cron, every minute)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -54,5 +55,25 @@ case "${1:-help}" in
   shell)   in_c bash ;;
   update)  git pull --ff-only && "$0" up ;;
   new-chat) docker exec "$C" rm -f /data/claude-session.json && echo "Next message starts a new conversation." ;;
-  *)       sed -n '2,15p' "$0" ;;
+  autoupdate)
+    CRON_LINE="* * * * * $PWD/scripts/auto-update.sh"
+    current() { crontab -l 2>/dev/null | grep -v 'scripts/auto-update.sh' || true; }
+    case "${2:-status}" in
+      on)
+        chmod +x scripts/auto-update.sh
+        { current; echo "$CRON_LINE"; } | crontab -
+        echo "Auto-update ON: the server checks GitHub every minute and deploys new commits on main."
+        echo "Log: $PWD/data/logs/auto-update.log"
+        ;;
+      off)
+        current | crontab -
+        echo "Auto-update OFF."
+        ;;
+      *)
+        if crontab -l 2>/dev/null | grep -q 'scripts/auto-update.sh'; then echo "Auto-update: ON"; else echo "Auto-update: OFF"; fi
+        echo "--- last log lines"; tail -n 8 data/logs/auto-update.log 2>/dev/null || echo "(no runs logged yet)"
+        ;;
+    esac
+    ;;
+  *)       sed -n '2,16p' "$0" ;;
 esac
