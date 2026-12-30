@@ -1252,6 +1252,116 @@ function stripMarkdown(t) {
     .trim();
 }
 
+// Long replies are spoken sentence by sentence: every chunk is requested at once (in parallel)
+// and played in order, so speech starts as soon as the first sentence is ready instead of
+// after the whole reply has been synthesized (Edge TTS takes roughly as long as the speech).
+// Chunk sizes roughly double (each is at most as long as everything before it), so a chunk is
+// usually ready by the time the earlier ones have finished playing.
+const TTS_MAX_CHUNKS = 8;
+
+function ttsChunks(text) {
+  const sentences = text.replace(/([.!?…])\s+/g, '$1\u0000').split(/\u0000|\n+/)
+    .map(x => x.trim()).filter(Boolean);
+  const chunks = [];
+  for (const sentence of sentences) {
+    const i = chunks.length - 1;
+    const before = chunks.slice(0, i).reduce((n, c) => n + c.length, 0);
+    const fits = i >= 0 && (i === 0
+      ? chunks[0].length < 25                                        // first: one sentence, unless tiny
+      : chunks[i].length + sentence.length <= Math.max(60, before)); // later: up to all before it
+    if (fits || chunks.length >= TTS_MAX_CHUNKS) chunks[i] += ' ' + sentence;
+    else chunks.push(sentence);
+  }
+  return chunks;
+}
+
+async function fetchTts(text) {
+  try {
+    // The bridge speaks with Edge TTS or ElevenLabs and answers in ElevenLabs' /with-timestamps shape.
+    const r = await fetch(`/jarvis-api/tts?session=${encodeURIComponent(sessionTk)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        voice_id: getElv(),
+        text,
+        model_id: 'eleven_turbo_v2',
+        voice_settings: { stability: 0.5, similarity_boost: 0.8, style: 0.15 },
+      }),
+    });
+    if (!r.ok) { dbg('i', 'TTS error ' + r.status); return null; }
+    return await r.json();
+  } catch (e) { dbg('i', 'TTS: ' + e.message); return null; }
+}
+
+function appendWords(bodyEl, text) {
+  if (!bodyEl || !text) return;
+  bodyEl.textContent += (bodyEl.textContent ? ' ' : '') + text;
+  scrollBot();
+}
+
+// Plays one synthesized chunk, revealing its words in sync. Resolves true when it played.
+async function playTts(data, chunkText, bodyEl) {
+  if (!data?.audio_base64) return false;
+  const chars  = data.alignment?.characters || [];
+  const starts = data.alignment?.character_start_times_seconds || [];
+  const words = [];
+  let w = '', ws2 = 0;
+  for (let i = 0; i < chars.length; i++) {
+    if (/\S/.test(chars[i])) { if (!w) ws2 = starts[i]; w += chars[i]; }
+    else if (w) { words.push({ word: w, start: ws2 }); w = ''; }
+  }
+  if (w) words.push({ word: w, start: ws2 });
+  // Audio without character timings: still speak, show the chunk at once.
+  if (!words.length) chunkText.split(/\s+/).filter(Boolean).forEach(word => words.push({ word, start: 0 }));
+
+  const raw = atob(data.audio_base64);
+  const buf = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) buf[i] = raw.charCodeAt(i);
+
+  // Use shared AudioContext — avoids iOS autoplay block on HTMLAudioElement
+  const ctx = getAudioCtx();
+  // decodeAudioData: use callback form for iOS Safari < 14.5 compatibility
+  const audioBuffer = await new Promise((resolve, reject) =>
+    ctx.decodeAudioData(buf.buffer, resolve, reject)
+  );
+
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 256;
+  const src = ctx.createBufferSource();
+  src.buffer = audioBuffer;
+  src.connect(analyser);
+  analyser.connect(ctx.destination);
+
+  let revealed = 0;
+  let startAt = 0;
+  function tick() {
+    const elapsed = ctx.currentTime - startAt;
+    while (revealed < words.length && words[revealed].start <= elapsed) {
+      appendWords(bodyEl, words[revealed].word);
+      revealed++;
+    }
+    if (revealed < words.length) requestAnimationFrame(tick);
+  }
+
+  setCircle('speaking', 'SPEAKING');
+  startViz(analyser, 'speaking');
+
+  // Resume right before start — iOS may re-suspend between user gesture and here
+  await resumeAudioCtx();
+
+  await new Promise(res => {
+    src.onended = () => {
+      while (revealed < words.length) appendWords(bodyEl, words[revealed++].word);
+      stopViz();
+      res();
+    };
+    startAt = ctx.currentTime;
+    src.start();
+    requestAnimationFrame(tick);
+  });
+  return true;
+}
+
 function speak(text, bubbleEl) {
   const bodyEl = bubbleEl?.querySelector('.msg-body');
   const fallback = () => { if (bodyEl) bodyEl.textContent = text; };
@@ -1259,92 +1369,17 @@ function speak(text, bubbleEl) {
   if (muted || !srvKeys.tts) { fallback(); return; }
 
   audioQ = audioQ.then(async () => {
-    try {
-      const vid = getElv();
-      // Bridge proxies to ElevenLabs /with-timestamps and returns its JSON unchanged.
-      const r = await fetch(`/jarvis-api/tts?session=${encodeURIComponent(sessionTk)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          voice_id: vid,
-          text: stripMarkdown(text),
-          model_id: 'eleven_turbo_v2',
-          voice_settings: { stability: 0.5, similarity_boost: 0.8, style: 0.15 },
-        }),
-      });
-      if (!r.ok) { dbg('i', 'EL error ' + r.status); fallback(); return; }
-      const data = await r.json();
-
-      const chars  = data.alignment?.characters || [];
-      const starts = data.alignment?.character_start_times_seconds || [];
-      const words = [];
-      let w = '', ws2 = 0;
-      for (let i = 0; i < chars.length; i++) {
-        if (/\S/.test(chars[i])) { if (!w) ws2 = starts[i]; w += chars[i]; }
-        else if (w) { words.push({ word: w, start: ws2 }); w = ''; }
-      }
-      if (w) words.push({ word: w, start: ws2 });
-
-      if (!data.audio_base64) { fallback(); return; }
-      // Some models/languages return audio without character timings: still speak, show all text at once.
-      if (!words.length) text.split(/\s+/).filter(Boolean).forEach(word => words.push({ word, start: 0 }));
-
-      const raw = atob(data.audio_base64);
-      const buf = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) buf[i] = raw.charCodeAt(i);
-
-      // Use shared AudioContext — avoids iOS autoplay block on HTMLAudioElement
-      const ctx = getAudioCtx();
-
-      // decodeAudioData: use callback form for iOS Safari < 14.5 compatibility
-      const audioBuffer = await new Promise((resolve, reject) =>
-        ctx.decodeAudioData(buf.buffer, resolve, reject)
-      );
-
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuffer;
-      src.connect(analyser);
-      analyser.connect(ctx.destination);
-
-      if (bodyEl) bodyEl.textContent = '';
-      let revealed = 0;
-      let startAt = 0;
-
-      function tick() {
-        const elapsed = ctx.currentTime - startAt;
-        while (revealed < words.length && words[revealed].start <= elapsed) {
-          if (bodyEl) {
-            bodyEl.textContent += (revealed > 0 ? ' ' : '') + words[revealed].word;
-            scrollBot();
-          }
-          revealed++;
-        }
-        if (revealed < words.length) requestAnimationFrame(tick);
-      }
-
-      setCircle('speaking', 'SPEAKING');
-      startViz(analyser, 'speaking');
-
-      // Resume right before start — iOS may re-suspend between user gesture and here
-      await resumeAudioCtx();
-
-      await new Promise(res => {
-        src.onended = () => {
-          if (bodyEl && revealed < words.length) {
-            bodyEl.textContent = words.map(ww => ww.word).join(' ');
-            scrollBot();
-          }
-          stopViz();
-          setCircle('', 'ONLINE');
-          res();
-        };
-        startAt = ctx.currentTime;
-        src.start();
-        requestAnimationFrame(tick);
-      });
-    } catch (e) { dbg('i', 'TTS: ' + e.message); fallback(); stopViz(); setCircle('', 'ONLINE'); }
+    const chunks = ttsChunks(stripMarkdown(text));
+    if (!chunks.length) { fallback(); return; }
+    const jobs = chunks.map(fetchTts);   // all at once; played in order below
+    if (bodyEl) bodyEl.textContent = '';
+    for (let i = 0; i < chunks.length; i++) {
+      let played = false;
+      try { played = await playTts(await jobs[i], chunks[i], bodyEl); }
+      catch (e) { dbg('i', 'TTS: ' + e.message); stopViz(); }
+      if (!played) appendWords(bodyEl, chunks[i]);
+    }
+    setCircle('', 'ONLINE');
   });
 }
 
