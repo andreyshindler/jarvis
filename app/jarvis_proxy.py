@@ -638,9 +638,25 @@ async def handle_health(request):
     return web.json_response({'ok': True})
 
 
+def _page_version():
+    """Changes whenever jarvis.html changes (i.e. with a deploy)."""
+    try:
+        with open(HTML_FILE, 'rb') as f:
+            return hashlib.sha256(f.read()).hexdigest()[:12]
+    except OSError:
+        return 'unknown'
+
+
+PAGE_VERSION = _page_version()
+
+
 async def handle_page(request):
-    return web.FileResponse(HTML_FILE, headers={'Cache-Control': 'no-cache',
-                                                 'Content-Type': 'text/html; charset=utf-8'})
+    # The page knows its own version and compares it with the one in hello-ok: an open page
+    # (or the home-screen app, which stays alive in the background) reloads itself after a deploy.
+    with open(HTML_FILE, encoding='utf-8') as f:
+        html = f.read().replace('__JARVIS_VERSION__', PAGE_VERSION)
+    return web.Response(text=html, content_type='text/html', charset='utf-8',
+                        headers={'Cache-Control': 'no-cache, no-store, must-revalidate'})
 
 
 async def handle_session(request):
@@ -1249,7 +1265,8 @@ async def handle_ws(request):
         if method == 'connect':
             connected = True
             await _send(ws, {'type': 'res', 'id': req_id, 'ok': True,
-                             'payload': {'type': 'hello-ok', 'protocol': 3, 'server': 'jarvis-claude'}})
+                             'payload': {'type': 'hello-ok', 'protocol': 3, 'server': 'jarvis-claude',
+                                         'version': PAGE_VERSION}})
             clients.add(ws)
             await flush_outbox(ws)
         elif method == 'ping':  # the page checks a socket that may have died while it slept
