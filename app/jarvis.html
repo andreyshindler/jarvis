@@ -1311,8 +1311,6 @@ async function playTts(data, chunkText, bodyEl) {
     else if (w) { words.push({ word: w, start: ws2 }); w = ''; }
   }
   if (w) words.push({ word: w, start: ws2 });
-  // Audio without character timings: still speak, show the chunk at once.
-  if (!words.length) chunkText.split(/\s+/).filter(Boolean).forEach(word => words.push({ word, start: 0 }));
 
   const raw = atob(data.audio_base64);
   const buf = new Uint8Array(raw.length);
@@ -1324,6 +1322,17 @@ async function playTts(data, chunkText, bodyEl) {
   const audioBuffer = await new Promise((resolve, reject) =>
     ctx.decodeAudioData(buf.buffer, resolve, reject)
   );
+
+  // No character timings (e.g. Azure): spread the words over the audio by their length.
+  if (!words.length) {
+    const parts = chunkText.split(/\s+/).filter(Boolean);
+    const total = parts.reduce((n, p) => n + p.length + 1, 0) || 1;
+    let before = 0;
+    for (const word of parts) {
+      words.push({ word, start: audioBuffer.duration * 0.92 * before / total });
+      before += word.length + 1;
+    }
+  }
 
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 256;

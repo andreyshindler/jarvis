@@ -82,6 +82,7 @@ the nginx backup, reload nginx.
 | `jarvis-claude` (in tmux window 2) | Continue the web conversation in the terminal |
 | `./scripts/jarvis.sh autoupdate on` | Deploy automatically: every minute the server checks GitHub and rebuilds when `main` has new commits. `autoupdate status` shows the last runs, `autoupdate off` stops it |
 | `./scripts/jarvis.sh update` | Manual `git pull` + rebuild + restart |
+| `./scripts/jarvis.sh azure-key` | Save the Azure Speech key and region (hidden input) into `data/apikeys.json`. Jarvis then speaks with Azure (official, fast) instead of the free Edge service |
 | `./scripts/jarvis.sh new-chat` | Next message starts a fresh conversation (or say "/new" in the chat) |
 | `./scripts/jarvis.sh logs` / `status` / `shell` / `passwd` | The obvious |
 
