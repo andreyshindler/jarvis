@@ -268,6 +268,52 @@ def too_many_failures(ip):
 
 PERSONA_FILE     = os.path.join(AGENT_DIR, 'JARVIS.md')
 PERMISSIONS_FILE = os.path.join(AGENT_DIR, 'permissions.json')
+MEMORY_DIR       = os.environ.get('JARVIS_MEMORY_DIR', os.path.join(AGENT_DIR, 'memory'))
+NOTES_FILE       = os.path.join(MEMORY_DIR, 'notes.md')
+JOURNAL_DIR      = os.path.join(MEMORY_DIR, 'journal')
+BRAIN_DIR        = os.environ.get('JARVIS_BRAIN_DIR', os.path.join(AGENT_DIR, 'brain'))
+BRAIN_WRITE      = os.environ.get('JARVIS_BRAIN_WRITE', '0') == '1'   # may Jarvis drop items in brain-inbox/
+PROMPT_FILE      = os.path.join(DATA_DIR, 'system-prompt.md')         # JARVIS.md + notes, built per process
+JOURNAL_DAYS     = int(os.environ.get('JARVIS_JOURNAL_DAYS', '3'))    # days back to fill in if missing
+NOTES_MAX, BRAIN_OVERVIEW_MAX = 8000, 7000
+
+BRAIN_WRITE_PROMPT = '''
+## Saving to the Second Brain (enabled by the owner)
+
+When the owner asks you to save something in the Second Brain ("שמור במוח השני"), write it as a
+new file `brain-inbox/YYYY-MM-DD-HHMM-<short-ascii-slug>.md` (check the time with
+`python3 tools/schedule.py now`): a first line `# <Hebrew title>`, then the content in the owner's
+words (a link, a fact, an idea), nothing invented. The Second Brain picks it up within minutes and
+files it in the wiki itself; confirm in one sentence that it was sent. Never write anywhere else in
+the Second Brain, and never edit or delete files in `brain-inbox/`.
+'''
+
+
+def _read_capped(path, limit):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            text = f.read().strip()
+    except OSError:
+        return ''
+    return text if len(text) <= limit else text[:limit] + '\n… (cut; read the file for the rest)'
+
+
+def build_system_prompt():
+    """JARVIS.md, plus what Jarvis should know at the start of every conversation."""
+    parts = [_read_capped(PERSONA_FILE, 100_000)]
+    notes = _read_capped(NOTES_FILE, NOTES_MAX)
+    if notes:
+        parts.append('## Your notes (memory/notes.md, as they were when this conversation started)\n\n' + notes)
+    overview = _read_capped(os.path.join(BRAIN_DIR, 'overview.md'), BRAIN_OVERVIEW_MAX)
+    if overview:
+        parts.append('## The Second Brain at a glance (brain/overview.md)\n\n' + overview)
+    if BRAIN_WRITE:
+        parts.append(BRAIN_WRITE_PROMPT.strip())
+    tmp = PROMPT_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write('\n\n'.join(p for p in parts if p) + '\n')
+    os.replace(tmp, PROMPT_FILE)
+    return PROMPT_FILE
 
 
 def agent_policy_args():
@@ -279,10 +325,17 @@ def agent_policy_args():
     """
     args = []
     if os.path.exists(PERSONA_FILE):
-        args += ['--append-system-prompt-file', PERSONA_FILE]
+        try:
+            args += ['--append-system-prompt-file', build_system_prompt()]
+        except OSError as e:
+            log.warning('Could not build the system prompt (%s); using JARVIS.md alone', e)
+            args += ['--append-system-prompt-file', PERSONA_FILE]
     perms = _read_json(PERMISSIONS_FILE, {})
-    if perms.get('allow'):
-        args += ['--allowedTools', *perms['allow']]
+    allow = list(perms.get('allow') or [])
+    if BRAIN_WRITE:
+        allow.append('Write(brain-inbox/**)')
+    if allow:
+        args += ['--allowedTools', *allow]
     if perms.get('deny'):
         args += ['--disallowedTools', *perms['deny']]
     return args
@@ -589,6 +642,8 @@ def _tool_label(block):
         return 'Checking your devices…'
     if 'tools/brain.py' in cmd or (name == 'Read' and '/brain/' in '/' + str((block.get('input') or {}).get('file_path', ''))):
         return 'Checking your Second Brain…'
+    if name == 'Write' and 'brain-inbox/' in str((block.get('input') or {}).get('file_path', '')):
+        return 'Saving to your Second Brain…'
     if name in ('Write', 'Edit'):
         return 'Saving a note…'
     if name in ('Read', 'Glob', 'Grep'):
@@ -1399,6 +1454,80 @@ async def telegram_loop():
 # and delivers what is due: a reminder is said as written, a task is run as a message to
 # Claude and its reply is said.
 
+# ── Conversation journal ─────────────────────────────────────────────────────
+# After midnight the bridge writes the day's exchanges (page, Telegram, scheduled tasks) to
+# memory/journal/YYYY-MM-DD.md: Jarvis can read it back, and the Second Brain imports it.
+
+JOURNAL_SOURCES = (('[telegram] ', 'טלגרם'), ('[scheduled] ', 'משימה מתוזמנת'))
+
+
+def _journal_text(day):
+    """Markdown of one local day's exchanges, or None if there were none."""
+    from datetime import datetime, time as dtime, timedelta, timezone
+    tz = getattr(schedule, 'TZ', None)
+    start = datetime.combine(day, dtime(0, 0), tzinfo=tz) if tz else datetime.combine(day, dtime(0, 0)).astimezone()
+    end = start + timedelta(days=1)
+    fmt = '%Y-%m-%d %H:%M:%S'
+    con = sqlite3.connect(DB_FILE)
+    try:
+        rows = con.execute(
+            'SELECT ts, user_input, jarvis_output FROM queries WHERE ts >= ? AND ts < ? ORDER BY id',
+            (start.astimezone(timezone.utc).strftime(fmt), end.astimezone(timezone.utc).strftime(fmt))).fetchall()
+    finally:
+        con.close()
+    rows = [r for r in rows if (r[1] or '').strip() and (r[2] or '').strip()]
+    if not rows:
+        return None
+    out = ['---', 'type: jarvis-log', f'date: {day.isoformat()}', f'exchanges: {len(rows)}', '---', '',
+           f"# שיחות עם ג'רוויס — {day.strftime('%d.%m.%Y')}", '']
+    for ts, said, reply in rows:
+        when = datetime.strptime(ts, fmt).replace(tzinfo=timezone.utc).astimezone(tz).strftime('%H:%M')
+        source = 'אפליקציה'
+        for prefix, name in JOURNAL_SOURCES:
+            if said.startswith(prefix):
+                said, source = said[len(prefix):], name
+        said = re.sub(r'\[Camera image: upload://[^\]]*\]', '(צילום מהמצלמה)', said).strip()
+        reply = reply.strip()
+        if len(reply) > 4000:
+            reply = reply[:4000] + ' …'
+        out += [f'### {when} · {source}', '', f'**אני:** {said}', '', f"**ג'רוויס:** {reply}", '']
+    return '\n'.join(out)
+
+
+def write_missing_journals(today=None):
+    """Write the journal of each recent finished day that has none yet. Returns the files written."""
+    from datetime import timedelta
+    if schedule is None:
+        return []
+    today = today or schedule.now_local().date()
+    written = []
+    os.makedirs(JOURNAL_DIR, exist_ok=True)
+    for back in range(JOURNAL_DAYS, 0, -1):
+        day = today - timedelta(days=back)
+        path = os.path.join(JOURNAL_DIR, f'{day.isoformat()}.md')
+        if os.path.exists(path):
+            continue
+        text = _journal_text(day)
+        if text is None:
+            continue
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp, path)
+        written.append(path)
+    return written
+
+
+async def journal_loop():
+    while True:
+        try:
+            for path in await asyncio.to_thread(write_missing_journals):
+                log.info('Journal written: %s', os.path.basename(path))
+        except Exception as e:
+            log.error('Journal failed: %s', e)
+        await asyncio.sleep(300)
+
+
 async def scheduler_loop():
     if schedule is None:
         return
@@ -1563,6 +1692,12 @@ def make_app():
         yield
         task.cancel()
     app.cleanup_ctx.append(scheduler)
+
+    async def journal(app):
+        task = asyncio.create_task(journal_loop())
+        yield
+        task.cancel()
+    app.cleanup_ctx.append(journal)
 
     async def telegram(app):
         task = asyncio.create_task(telegram_loop())

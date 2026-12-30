@@ -24,7 +24,7 @@ in_c() { docker exec -it "$C" "$@"; }
 
 prepare_dirs() {
   # Create bind-mount dirs as the current user so the container (same uid) can write them.
-  mkdir -p data/uploads data/logs memory brain
+  mkdir -p data/uploads data/logs memory/journal brain brain-inbox
   chmod 700 data
   [ -f data/apikeys.json ] && chmod 600 data/apikeys.json || true
   if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; echo "Created .env from .env.example"; fi
@@ -156,10 +156,31 @@ print(f'Saved (chat with {chat.get("first_name") or chat.get("title") or chat["i
 PY
     ;;
   brain)
-    # Read-only access to the Second Brain wiki: brain [/path/to/second-brain | off]
+    # Read-only access to the Second Brain wiki: brain [/path/to/second-brain | off | write on|off | share [user]]
     prepare_dirs
     me=$(whoami)
     target="${2:-/home/brain/second-brain}"
+    if [ "$target" = write ]; then
+      case "${3:-}" in
+        on)  v=1; msg="Jarvis may now hand items to the Second Brain (brain-inbox/); the wiki itself stays read-only." ;;
+        off) v=0; msg="Jarvis can only read the Second Brain again." ;;
+        *)   echo "Usage: $0 brain write on|off  (now: $(grep -q '^JARVIS_BRAIN_WRITE=1' .env && echo on || echo off))"; exit 1 ;;
+      esac
+      sed -i '/^JARVIS_BRAIN_WRITE=/d' .env
+      echo "JARVIS_BRAIN_WRITE=$v" >> .env
+      dc up -d
+      echo "$msg Send /new to Jarvis so he picks it up."
+      exit 0
+    fi
+    if [ "$target" = share ]; then
+      u="${3:-brain}"
+      echo "Let user '$u' (the Second Brain) READ Jarvis's journal and inbox (run once, needs sudo):"
+      echo "  sudo setfacl -m u:$u:x $HOME $PWD $PWD/memory"
+      echo "  sudo setfacl -R -m u:$u:rX $PWD/memory/journal $PWD/brain-inbox"
+      echo "  sudo setfacl -R -d -m u:$u:rX $PWD/memory/journal $PWD/brain-inbox"
+      echo "Then in the Second Brain: echo $PWD > ~/.config/second-brain/jarvis_dir (as $u)"
+      exit 0
+    fi
     if [ "$target" = off ]; then
       sed -i '/^JARVIS_BRAIN_WIKI=/d' .env
       dc up -d

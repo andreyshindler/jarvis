@@ -34,7 +34,7 @@ if ! git merge --ff-only -q origin/main >>"$LOG" 2>&1; then
   echo "$REMOTE" > "$FAILED"
   exit 1
 fi
-mkdir -p brain   # empty stand-in for the Second Brain mount until jarvis.sh brain sets one
+mkdir -p brain brain-inbox memory/journal   # empty stand-in for the Second Brain mount until jarvis.sh brain sets one
 if docker compose up -d --build >>"$LOG" 2>&1; then
   rm -f "$FAILED"
   log "OK: running $(git log --oneline -1)"

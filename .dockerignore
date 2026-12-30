@@ -3,6 +3,7 @@
 data/
 memory/
 brain/
+brain-inbox/
 scripts/
 .claude/
 *.md

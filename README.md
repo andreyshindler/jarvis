@@ -83,6 +83,8 @@ the nginx backup, reload nginx.
 | `./scripts/jarvis.sh autoupdate on` | Deploy automatically: every minute the server checks GitHub and rebuilds when `main` has new commits. `autoupdate status` shows the last runs, `autoupdate off` stops it |
 | `./scripts/jarvis.sh update` | Manual `git pull` + rebuild + restart |
 | `./scripts/jarvis.sh brain [path\|off]` | Let Jarvis **read** your Second Brain wiki (default `/home/brain/second-brain`), mounted read-only so he can't change it; prints the one-time `setfacl` commands if your user can't read it yet |
+| `./scripts/jarvis.sh brain write on\|off` | Allow (or stop) Jarvis handing items to the Second Brain through `brain-inbox/`; the Second Brain files them itself. Off by default |
+| `./scripts/jarvis.sh brain share [user]` | Print the `setfacl` commands that let the Second Brain's user read Jarvis's nightly journal (`memory/journal/`) and `brain-inbox/` |
 | `./scripts/jarvis.sh telegram` | Connect a Telegram bot (token typed hidden, chat found automatically): talk to Jarvis there by text, voice message (transcribed with Azure Speech) or photo; reminders and warnings arrive there too |
 | `./scripts/jarvis.sh backup on` | Nightly encrypted backup of logins, keys, history, notes and Claude's conversations into `~/jarvis-backups` (14 kept). Shows a passphrase once: save it. `backup now / status / restore FILE / off` |
 | `./scripts/jarvis.sh azure-key` | Save the Azure Speech key and region (hidden input) into `data/apikeys.json`. Jarvis then speaks with Azure (official, fast) instead of the free Edge service |
