@@ -13,6 +13,8 @@
 #   ./scripts/jarvis.sh new-chat    start a fresh Claude conversation
 #   ./scripts/jarvis.sh autoupdate on|off|status   deploy automatically when main changes (cron, every minute)
 #   ./scripts/jarvis.sh azure-key   save the Azure Speech key + region into data/apikeys.json (typed, not shown)
+#   ./scripts/jarvis.sh telegram    connect a Telegram bot so reminders also reach your phone
+#   ./scripts/jarvis.sh backup now|on|off|status|key|restore FILE   encrypted nightly backup
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -51,6 +53,20 @@ case "${1:-help}" in
   status)
     dc ps
     echo "--- health"; curl -fsS http://127.0.0.1:18788/health && echo || echo "bridge not responding"
+    python3 - <<'PY' || true
+import json, time
+try:
+    u = json.load(open('data/tts-usage.json'))
+    if u.get('month') == time.strftime('%Y-%m', time.gmtime()):
+        print(f"--- azure voice this month: {u.get('azure_chars', 0):,} of 500,000 free characters")
+except FileNotFoundError:
+    pass
+try:
+    n = len(json.load(open('data/schedules.json')).get('items', []))
+    print(f'--- scheduled reminders/tasks: {n}')
+except FileNotFoundError:
+    pass
+PY
     echo "--- claude"; docker exec "$C" bash -lc 'cd /agent && timeout 60 claude -p "Reply with just: OK" --permission-mode dontAsk 2>&1 | tail -3' || true
     ;;
   shell)   in_c bash ;;
@@ -97,6 +113,89 @@ with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
 os.replace(tmp, path)
 print(f'Saved (key ending ...{key[-4:]}, region {region}). Jarvis uses Azure from the next reply.')
 PY
+    ;;
+  telegram)
+    # Bot token at a hidden prompt; the chat id is found from the message you send the bot.
+    prepare_dirs
+    python3 - data/apikeys.json <<'PY'
+import getpass, json, os, re, sys, urllib.request
+path = sys.argv[1]
+keys = json.load(open(path)) if os.path.exists(path) else {}
+print('1. In Telegram, talk to @BotFather, send /newbot and follow the steps.')
+print('2. Paste the bot token it gives you here.')
+token = getpass.getpass('Bot token (input hidden): ').strip()
+if not re.fullmatch(r'\d{5,15}:[A-Za-z0-9_-]{30,64}', token):
+    sys.exit('Nothing saved: that does not look like a bot token.')
+api = f'https://api.telegram.org/bot{token}'
+def call(method, **params):
+    data = json.dumps(params).encode() if params else None
+    req = urllib.request.Request(f'{api}/{method}', data=data, headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+try:
+    me = call('getMe')['result']
+except Exception:
+    sys.exit('Nothing saved: Telegram did not accept the token.')
+print(f'3. Open https://t.me/{me["username"]} , press Start (or send any message), then press Enter here.')
+with open('/dev/tty') as tty:
+    tty.readline()
+chats = [u['message']['chat'] for u in call('getUpdates').get('result', []) if 'message' in u]
+if not chats:
+    sys.exit('Nothing saved: no message reached the bot yet. Send it a message and run this again.')
+chat = chats[-1]
+keys['telegram_bot_token'], keys['telegram_chat_id'] = token, str(chat['id'])
+tmp = path + '.tmp'
+with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+    json.dump(keys, f, indent=2)
+os.replace(tmp, path)
+call('sendMessage', chat_id=chat['id'], text='JARVIS is connected. Reminders will arrive here.')
+print(f'Saved (chat with {chat.get("first_name") or chat.get("title") or chat["id"]}). A test message was sent.')
+PY
+    ;;
+  backup)
+    KEYFILE="${JARVIS_BACKUP_KEYFILE:-$HOME/.config/jarvis/backup.key}"
+    DEST="${JARVIS_BACKUP_DIR:-$HOME/jarvis-backups}"
+    CRON_LINE="17 3 * * * $PWD/scripts/backup.sh >/dev/null 2>&1"
+    current() { crontab -l 2>/dev/null | grep -v 'scripts/backup.sh' || true; }
+    new_key() {
+      [ -s "$KEYFILE" ] && return 0
+      mkdir -p "$(dirname "$KEYFILE")"; chmod 700 "$(dirname "$KEYFILE")"
+      (umask 077; openssl rand -base64 32 | tr -d '\n' > "$KEYFILE")
+      echo "Created a backup passphrase. Save it in your password manager - without it the backups can't be opened:"
+      echo; echo "    $(cat "$KEYFILE")"; echo
+    }
+    case "${2:-status}" in
+      now) new_key; chmod +x scripts/backup.sh; scripts/backup.sh ;;
+      on)
+        new_key; chmod +x scripts/backup.sh
+        { current; echo "$CRON_LINE"; } | crontab -
+        echo "Nightly backup ON (03:17), into $DEST, newest 14 kept. Log: $PWD/data/logs/backup.log"
+        echo "Making the first one now..."; scripts/backup.sh
+        ;;
+      off) current | crontab -; echo "Nightly backup OFF (existing backups are kept)." ;;
+      key) [ -s "$KEYFILE" ] && cat "$KEYFILE" && echo || echo "No passphrase yet (run: $0 backup on)" ;;
+      restore)
+        f="${3:?usage: $0 backup restore FILE}"
+        out="$HOME/jarvis-restore-$(date +%F-%H%M)"; mkdir -p "$out"
+        openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$KEYFILE" -in "$f" | tar -C "$out" -xzf -
+        echo "Opened into $out/jarvis (live data was NOT changed). To put it back:"
+        echo "  $0 down"
+        echo "  cp -a $out/jarvis/data $out/jarvis/memory . ; [ -f $out/jarvis/.env ] && cp $out/jarvis/.env ."
+        echo "  docker run --rm -v jarvis_claude-home:/h -v $out/jarvis:/b alpine tar -C /h -xf /b/claude-home.tar"
+        echo "  $0 up"
+        ;;
+      *)
+        if crontab -l 2>/dev/null | grep -q 'scripts/backup.sh'; then echo "Nightly backup: ON (03:17)"; else echo "Nightly backup: OFF"; fi
+        echo "--- newest backups in $DEST"
+        ls -1th "$DEST"/jarvis-*.tar.gz.enc 2>/dev/null | head -5 | while read -r f; do echo "  $(du -h "$f" | cut -f1)  $(basename "$f")"; done || true
+        latest=$(ls -1t "$DEST"/jarvis-*.tar.gz.enc 2>/dev/null | head -1 || true)
+        if [ -n "$latest" ]; then
+          echo "--- copy the newest to your computer (run there):"
+          echo "  scp $(id -un)@$(hostname -f 2>/dev/null || hostname):$latest ."
+        fi
+        echo "--- last log lines"; tail -n 5 data/logs/backup.log 2>/dev/null || echo "(no backups yet)"
+        ;;
+    esac
     ;;
   *)       sed -n '2,17p' "$0" ;;
 esac

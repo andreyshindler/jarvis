@@ -4,6 +4,7 @@
     "WebSearch",
     "WebFetch",
     "Bash(python3 tools/tuya.py:*)",
+    "Bash(python3 tools/schedule.py:*)",
     "Read(memory/**)",
     "Write(memory/**)",
     "Edit(memory/**)"
