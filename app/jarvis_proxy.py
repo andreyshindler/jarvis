@@ -35,6 +35,9 @@ SESSION_TTL = int(os.environ.get('JARVIS_SESSION_TTL_DAYS', '30')) * 86400
 UPLOAD_RETENTION = int(os.environ.get('JARVIS_UPLOAD_RETENTION_DAYS', '7')) * 86400
 COOKIE_SECURE = os.environ.get('JARVIS_COOKIE_SECURE', '1') != '0'
 ELEVENLABS_URL = os.environ.get('JARVIS_ELEVENLABS_URL', 'https://api.elevenlabs.io').rstrip('/')
+# eleven_turbo_v2 (what the page asks for) is English-only. Hebrew text goes to a multilingual model.
+TTS_MODEL_HE = os.environ.get('JARVIS_TTS_MODEL_HE', 'eleven_v3').strip()
+TTS_MODEL_EN = os.environ.get('JARVIS_TTS_MODEL_EN', '').strip()  # empty = keep the page's choice
 
 AUTH_FILE     = os.path.join(DATA_DIR, 'jarvis-auth.json')
 SESSIONS_FILE = os.path.join(DATA_DIR, 'sessions.json')
@@ -484,6 +487,7 @@ async def handle_config(request):
 _VOICE_ID_RE = re.compile(r'^[A-Za-z0-9]{1,64}$')
 _MODEL_ID_RE = re.compile(r'^[a-z0-9_]{1,64}$')
 TTS_MAX_CHARS = 5000
+_HEBREW_RE = re.compile(r'[\u0590-\u05FF]')
 
 
 async def handle_tts(request):
@@ -505,8 +509,15 @@ async def handle_tts(request):
         return web.json_response({'error': 'Bad voice_id or model_id'}, status=400)
     if not text.strip() or len(text) > TTS_MAX_CHARS:
         return web.json_response({'error': 'Bad text length'}, status=400)
+    if _HEBREW_RE.search(text):
+        model_id = TTS_MODEL_HE
+    elif TTS_MODEL_EN:
+        model_id = TTS_MODEL_EN
     body = {'text': text, 'model_id': model_id}
-    if isinstance(settings, dict):
+    if model_id in ('eleven_v3', 'eleven_v4'):
+        # v3/v4 take a few fixed stability steps and no style/speed; keep it to a safe default.
+        body['voice_settings'] = {'stability': 0.5}
+    elif isinstance(settings, dict):
         body['voice_settings'] = {k: v for k, v in settings.items()
                                   if k in ('stability', 'similarity_boost', 'style', 'use_speaker_boost', 'speed')}
     try:
@@ -516,7 +527,9 @@ async def handle_tts(request):
                 timeout=aiohttp.ClientTimeout(total=60)) as r:
             payload = await r.read()
             if r.status != 200:
-                log.warning('ElevenLabs error %s: %s', r.status, payload[:300])
+                log.warning('ElevenLabs error %s (model %s): %s', r.status, model_id, payload[:300])
+            else:
+                log.info('TTS ok: model=%s chars=%d', model_id, len(text))
             return web.Response(body=payload, status=r.status,
                                 content_type=r.content_type or 'application/json')
     except Exception as e:
